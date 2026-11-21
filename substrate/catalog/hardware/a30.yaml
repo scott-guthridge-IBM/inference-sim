@@ -1,0 +1,19 @@
+_comment: "NVIDIA A30 (PCIe, GA100). Every rate is from the NVIDIA A30 datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf), System Specifications: BFLOAT16 Tensor Core 165 TF dense (330 TF with sparsity), GPU Memory 24GB HBM2, GPU Memory Bandwidth 933GB/s, PCIe Gen4 64GB/s, NVLink Bridge 200GB/s for up to two GPUs. TFlopsPeak is the DENSE BF16 figure, as every other entry states it. Ampere has no FP8 tensor cores, so TFlopsFP8 is 0, as for a100-80. The figures agree with the device's own report on two A30s in one host (CUDA driver attributes: 56 multiprocessors, 3072-bit memory bus, 1440 MHz max SM clock; nvidia-smi: 24576 MiB, 1215 MHz HBM2): 56 SMs x 2048 dense BF16 FLOP per SM per clock (the GA100 rate, A100's 312 TF / 108 SMs / 1.41 GHz) x 1.44 GHz = 165 TF, and 3072 bits / 8 x 1215 MHz x 2 (DDR) = 933 GB/s."
+Provenance: vendor_spec
+FieldProvenance:
+  SMCount: "measured:NVIDIA A30"
+  MemoryGiB: "measured:NVIDIA A30"
+TFlopsPeak: 165
+TFlopsFP8: 0
+BwPeakTBs: 0.933
+MemoryGiB: 24.0
+_comment_interconnect: "IntraNodeBwGBps is the per-GPU NOMINAL unidirectional peer bandwidth in GB/s over PCIe Gen4 x16, half the datasheet's bidirectional 64GB/s, vendor_spec, NOT measured effective throughput. The optional NVLink Bridge (200GB/s bidirectional, so 100 unidirectional) joins at most two GPUs and is a property of an installation, not of the part; a cluster with bridged pairs states it per deployment. The inter-node fabric lives with the reusable Network fabric class, paired with this chip per deployment (#1662)."
+IntraNodeBwGBps: 32
+_comment_sm: "SMCount is the count of enabled Streaming Multiprocessors on the GA100 die as shipped in this part. The A30 datasheet gives no SM count, so it is measured: the CUDA driver reports CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT = 56 on two A30s (driver for CUDA 13.2), and 56 is the count that reproduces the datasheet's 165 TF dense BF16 at the GA100 per-SM rate and the 1440 MHz clock. MemoryGiB is measured the same way: nvidia-smi reports 24576 MiB total. A30 enables 56 of the GA100 die's 128 SMs. The cost model uses SMCount for the per-SM share of peak FLOPs and for the 12-SM derate a Triton-path KV fetch withholds while it overlaps a forward pass (cost model §8.3), which is 21.4% at 56 SMs."
+SMCount: 56
+_comment_cc: "ComputeCapability is the CUDA compute capability NVIDIA lists for this part (https://developer.nvidia.com/cuda-gpus), and the CUDA driver reports 8.0 on it. A model graph that differs by GPU generation resolves its architecture overlay by the major version, so a chip that states none cannot run such a graph."
+ComputeCapability: "8.0"
+_comment_tdp: "TDPWatts is the board power the NVIDIA A30 datasheet (MAR22, the source above) states in its System Specifications, 'Max thermal design power (TDP) 165W'. A configuration maximum, not a measurement."
+TDPWatts: 165
+_comment_host_cpu: "HostCPU is the architecture of the CPU that drives the GPUs, the packaging fact an engine-path coefficient (host, scheduler and launch cost) is scoped by (coefficient.Scope.HostCPU). This is a PCIe card and NVIDIA names no host CPU for it; x86 is measured on the hosts its sweeps ran on (two A30s per host, AMD EPYC 7343, lscpu), and matches this catalog's convention for a PCIe server part."
+HostCPU: x86
