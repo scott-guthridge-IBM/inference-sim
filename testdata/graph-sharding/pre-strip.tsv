@@ -3564,3 +3564,5 @@ eagle3-gpt-oss-120b-bf16	layer:eagle3_layer	Elementwise	post_attn_norm	0	replica
 eagle3-gpt-oss-120b-bf16	speculator.embedding	AllReduce	eagle3_embed_out	0		tensor_parallel
 eagle3-gpt-oss-120b-bf16	speculator.head	Elementwise	eagle3_final_norm	0	replicated	
 eagle3-gpt-oss-120b-bf16	speculator.head	GEMM	eagle3_lm_head	0	column	
+qwen3-8b	layer:dense	AllReduce	attn_out	0		tensor_parallel
+qwen3-8b	layer:dense	AllReduce	mlp_out	0		tensor_parallel

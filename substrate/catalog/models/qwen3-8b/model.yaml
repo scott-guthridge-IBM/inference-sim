@@ -1,0 +1,9 @@
+name: qwen3-8b
+source:
+  provider: huggingface
+  repo: Qwen/Qwen3-8B
+  revision: b968826d9c46dd6066d109eabc6255188de91218
+  retrieved: 2026-11-20
+licence:
+  id: Apache-2.0
+  evidence: https://huggingface.co/Qwen/Qwen3-8B/raw/b968826d9c46dd6066d109eabc6255188de91218/README.md
