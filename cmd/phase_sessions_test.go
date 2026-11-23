@@ -15,10 +15,11 @@ import (
 // accumulate sessions as a benchmark client with that many workers and one queue of ready rounds
 // does. The Result shows: never more requests in flight than the limit; each session's rounds
 // one at a time, round k sent no earlier than round k-1 ended; every planned round once; round
-// k's prompt the accumulated context (k+1 inputs and k outputs); the next phase sent once every
-// session has ended; the exported trace loads; and the same run twice gives the same rows (INV-6).
+// k's prompt the accumulated context (the first prompt, then k outputs and k follow-up questions
+// of follow_up_input_distribution's length); the next phase sent once every session has ended;
+// the exported trace loads; and the same run twice gives the same rows (INV-6).
 func TestRun_SessionPhaseRunsClosedLoopSessionsUnderItsConcurrencyLimit(t *testing.T) {
-	const sessions, rounds, slots, input, output = 8, 3, 3, 200, 20
+	const sessions, rounds, slots, input, output, question = 8, 3, 3, 200, 20, 7
 	dir := t.TempDir()
 	spec := filepath.Join(dir, "spec.yaml")
 	body := `version: "2"
@@ -39,7 +40,9 @@ clients:
     output_distribution: {type: constant, params: {value: 20}}
     reasoning:
       reason_ratio_distribution: {type: constant, params: {value: 0}}
-      multi_turn: {max_rounds: 3, think_time_us: 0, context_growth: accumulate}
+      multi_turn:
+        {max_rounds: 3, think_time_us: 0, context_growth: accumulate,
+         follow_up_input_distribution: {type: constant, params: {value: 7}}}
   - id: q
     phase: after
     tenant_id: t
@@ -80,7 +83,7 @@ clients:
 		measured = append(measured, span{row.ArrivalUs, end})
 		lastSessionEnd = max(lastSessionEnd, end)
 		bySession[row.SessionID] = append(bySession[row.SessionID], row)
-		if want := (row.RoundIndex+1)*input + row.RoundIndex*output; row.PromptTokens != want {
+		if want := input + row.RoundIndex*(output+question); row.PromptTokens != want {
 			t.Errorf("%s: round %d has %d prompt tokens, want the accumulated %d", row.ID, row.RoundIndex, row.PromptTokens, want)
 		}
 	}
