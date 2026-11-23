@@ -631,7 +631,7 @@ func TestCommittedChipsRecordTheirExceptions(t *testing.T) {
 		t.Error(p)
 	}
 	if len(committedExceptions) != 15 {
-		t.Errorf("%d exceptions listed; the committed chips record eight measured memory totals (six driver totals and two nvidia-smi totals) and seven SM counts", len(committedExceptions))
+		t.Errorf("%d exceptions listed; the committed chips record eight measured memory totals (seven driver totals and one nvidia-smi total) and seven SM counts", len(committedExceptions))
 	}
 }
 
