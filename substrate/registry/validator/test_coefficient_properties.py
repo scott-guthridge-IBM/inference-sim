@@ -424,6 +424,16 @@ def test_the_dense_marlin_transfer_writer_reproduces_the_active_and_the_candidat
     assert r.returncode == 0, r.stderr
 
 
+def test_the_a30_transfer_writer_reproduces_its_entries():
+    """`transfer_part.py --check` exits 0: every a30 entry in the attention, primitives and
+    collectives sets equals what the writer moves from the committed a100-80 entries and the
+    two catalog hardware files, so neither side can drift without the other."""
+    import subprocess, sys
+    r = subprocess.run([sys.executable, str(REPO / "scripts" / "transfer_part.py"), "--check"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
 def test_the_v41_host_entries_re_derive_from_their_vendored_measurements():
     """`fit_deepseek_v41_host.py --check`: the eager launch cost and the admission entries
     re-derive from validator/testdata/anchors/, which needs no AISimulate tree, so this runs

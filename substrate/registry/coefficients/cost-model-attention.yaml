@@ -35,7 +35,8 @@
 # entries; a windowed model has none yet, so a sliding-window layer is priced by the full
 # attention entries and will be overstated at long context.
 #
-# Reproduce with scripts/fit_attention.py.
+# Reproduce with scripts/fit_attention.py. The a30 entries are transferred from a100-80 by
+# scripts/transfer_part.py, which checks them.
 kind: CoefficientSet
 name: cost-model-attention
 
@@ -314,6 +315,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/data/gb300/attention/vllm/0.25.0/generation_attention_perf.parquet (NVIDIA GB300), 34632 full-attention points", role: primary}
       rationale: >
         The minimum cost of a decode attention kernel, independent of context. Fitted jointly with attention_decode_rate over 34632 points; the pair takes the geometric error from 34.1x under a pure-KV-read model to 1.286x. Fitted on the vLLM collection (vllm/0.25.0) because BLIS prices vLLM serving.
+  - attention_decode_floor:
+      value: 19
+      units: us_per_transfer
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/data/a100_sxm/attention/vllm/0.14.0/generation_attention_perf.parquet (NVIDIA A100-SXM4-80GB), 5431 full-attention points", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: attention_decode_floor on hardware=a100-80,a100-sxm (measured, 19 us_per_transfer) moved unchanged to 19. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
   - attention_decode_rate:
       value: 6880000.0
       units: bytes_per_us
@@ -324,6 +338,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/data/gb300/attention/vllm/0.25.0/generation_attention_perf.parquet (NVIDIA GB300), 34632 full-attention points", role: primary}
       rationale: >
         6.88 TB/s, which is 0.86 of this part's 8.0 TB/s datasheet bandwidth. Fitted jointly with attention_decode_floor over 34632 points (vllm/0.25.0); geometric error 1.286x. A decode attention kernel does not reach datasheet bandwidth, which is why the cost model carries a measured fraction rather than the peak.
+  - attention_decode_rate:
+      value: 615780
+      units: bytes_per_us
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The A100's byte rate kept as the same fraction of the part's datasheet memory bandwidth: value x (A30 BwPeakTBs / A100-80 BwPeakTBs), so the A30 keeps the A100's fraction of its HBM peak (same die and kernel)."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/data/a100_sxm/attention/vllm/0.14.0/generation_attention_perf.parquet (NVIDIA A100-SXM4-80GB), 5431 full-attention points", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: attention_decode_rate on hardware=a100-80,a100-sxm (measured, 1345740 bytes_per_us) moved x 0.933/2.039 (TB/s) to 615780. The A100's byte rate kept as the same fraction of the part's datasheet memory bandwidth: value x (A30 BwPeakTBs / A100-80 BwPeakTBs), so the A30 keeps the A100's fraction of its HBM peak (same die and kernel). No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
   - attention_prefill_floor:
       value: 15.5
       units: us_per_transfer
@@ -354,6 +381,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/data/gb300/attention/vllm/0.25.0/context_attention_perf.parquet (NVIDIA GB300), 27574 full-attention points", role: primary}
       rationale: >
         The minimum cost of a prefill attention kernel, independent of prompt length. A context kernel sets up a causal mask and tiles over a two-dimensional problem where a generation kernel walks one row, so this sits above the decode floor on every part. Fitted jointly with attention_prefill_work_scale over 27574 points on the vLLM lane (vllm/0.25.0); the pair takes the geometric error from 34.9x under a FLOPs-only model to 1.671x.
+  - attention_prefill_floor:
+      value: 19.5
+      units: us_per_transfer
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/data/a100_sxm/attention/vllm/0.14.0/context_attention_perf.parquet (NVIDIA A100-SXM4-80GB), 5457 full-attention points", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: attention_prefill_floor on hardware=a100-80,a100-sxm (measured, 19.5 us_per_transfer) moved unchanged to 19.5. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
   - attention_prefill_work_scale:
       value: 0.38
       units: dimensionless
@@ -364,6 +404,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/data/gb300/attention/vllm/0.25.0/context_attention_perf.parquet (NVIDIA GB300), 27574 full-attention points", role: primary}
       rationale: >
         The fraction of the dense-GEMM efficiency ramp a prefill attention kernel reaches: 0.38, so it achieves well under what a well-shaped matmul does at the same token count, which is why reusing the ramp unmodified under-predicts. This is a fraction OF THE bf16 ramp this registry carries, so it is only valid against that ramp -- a relane of gemm_eps_max_bf16 changes the denominator and this value must be refitted with it. Fitted jointly with attention_prefill_floor over 27574 points (vllm/0.25.0); geometric error 1.671x.
+  - attention_prefill_work_scale:
+      value: 0.46
+      units: dimensionless
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/data/a100_sxm/attention/vllm/0.14.0/context_attention_perf.parquet (NVIDIA A100-SXM4-80GB), 5457 full-attention points", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: attention_prefill_work_scale on hardware=a100-80,a100-sxm (measured, 0.46 dimensionless) moved unchanged to 0.46. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
   - attention_decode_floor_swa:
       value: 15.0
       units: us_per_transfer

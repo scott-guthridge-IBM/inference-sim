@@ -139,7 +139,7 @@ ANCHOR_PART = "h200"
 TRANSFER_RULE = ("the value derived on the H200 nodes is carried unchanged to the other parts, "
                  "on the assumption that their host CPU and CUDA driver dispatch an op and launch "
                  "a kernel as fast as the H200 nodes behind the anchor")
-ALL_PARTS = ["a100-80", "a100-sxm", "b200", "b300", "gb200-nvl72", "gb300", "h100", "h200",
+ALL_PARTS = ["a100-80", "a100-sxm", "a30", "b200", "b300", "gb200-nvl72", "gb300", "h100", "h200",
              "l40s", "rtx6000pro-server"]
 # The workload the transfer check runs (weka agentic replay) has a mean prompt of ~89.6k
 # tokens; the bench row nearest it supplies the committed per-token value.
@@ -608,8 +608,28 @@ def render(text: str, new: list) -> str:
         anchors = {name, "host_launch_eager_per_layer"} if name.startswith("host_launch") \
             else {name, "host_admission_per_token"} if name.endswith("_rust_frontend") \
             else {name}
+        blocks = drop_stale_part_lists(blocks, e)
         cb.upsert(blocks, e, after=lambda b, a=anchors: cb.name_of(b) in a)
     return cb.join(blocks)
+
+
+def drop_stale_part_lists(blocks: list, entry: list) -> list:
+    """Remove this entry's earlier self written over a shorter part list. A part added to the
+    catalog (ALL_PARTS) changes the entry's scope, and the entry's identity is its name, scope
+    and method (coefficient_blocks), so without this the upsert would insert the new entry
+    beside the old one instead of replacing it. Stale means: the same name, method and model,
+    and a hardware list that is a strict subset of the new one's."""
+    name, method = cb.name_of(entry), cb.method_of(entry)
+    new = yaml.safe_load(cb.scope_of(entry))
+    new_hw = set(new.get("hardware") or [])
+
+    def stale(b: list) -> bool:
+        if cb.name_of(b) != name or cb.method_of(b) != method or cb.scope_of(b) is None:
+            return False
+        old = yaml.safe_load(cb.scope_of(b))
+        old_hw = set(old.get("hardware") or [])
+        return old.get("model") == new.get("model") and old_hw < new_hw
+    return [b for b in blocks if not stale(b)]
 
 
 def main(argv: list[str]) -> int:

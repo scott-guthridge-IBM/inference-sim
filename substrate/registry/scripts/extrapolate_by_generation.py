@@ -77,6 +77,7 @@ GENERATION = {
     "b200": "Blackwell", "b300": "Blackwell",
     "gb200-nvl72": "Blackwell", "gb300": "Blackwell",
     "a100-sxm": "Ampere", "a100-80": "Ampere",
+    "a30": "Ampere",  # GA100 like the A100: 56 of the die's 128 SMs (catalog/hardware/a30.yaml)
     "l40s": "Ada",
     # GB202 (SM120, GDDR7): a Blackwell-branded die of its own, not B200 -- nothing transfers from SM100.
     "rtx6000pro-server": "RTXBlackwell",
@@ -102,6 +103,9 @@ KERNEL_FAMILY = {
     "b200": "fi_decode", "b300": "fi_decode",
     "gb200-nvl72": "fi_decode", "gb300": "fi_decode",
     "l40s": "fa2", "a100-sxm": "fa2", "a100-80": "fa2",
+    # INFERRED, not read: no sweep times an A30. vLLM dispatches FlashAttention 2 on SM80, as
+    # the A100 rows show; FA3 needs SM90.
+    "a30": "fa2",
 }
 
 # Which set each family lives in, and its units.

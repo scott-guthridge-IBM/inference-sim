@@ -78,10 +78,10 @@ REPLACED_AFTER_SNAPSHOT = {
 
 # Entries measured on one engine's code state that engine's CodeID alone (a `# engine:` line in the
 # entry; scripts/emit_host_overheads_scope.py writes the key from it).
-ALL_PARTS = ("a100-80", "a100-sxm", "b200", "b300", "gb200-nvl72", "gb300", "h100", "h200", "l40s", "rtx6000pro-server")
+ALL_PARTS = ("a100-80", "a100-sxm", "a30", "b200", "b300", "gb200-nvl72", "gb300", "h100", "h200", "l40s", "rtx6000pro-server")
 ENGINE_SCOPED = {
     ("host_admission_per_request", ("b200", "b300", "h100", "h200"), "calibrated"): ["vllm"],
-    ("host_admission_per_request", ("a100-80", "a100-sxm", "l40s", "rtx6000pro-server"), "transferred"): ["vllm"],
+    ("host_admission_per_request", ("a100-80", "a100-sxm", "a30", "l40s", "rtx6000pro-server"), "transferred"): ["vllm"],
     ("host_admission_per_request", ("gb200-nvl72", "gb300"), "assumed"): ["vllm"],
     ("host_admission_per_request", tuple(p for p in ALL_PARTS if p != "b200"), "assumed"): ["sglang"],
     ("host_admission_per_request", ("b200",), "calibrated"): ["sglang"],
@@ -101,9 +101,15 @@ def _split(entry: dict) -> tuple[str, dict]:
     return name, body
 
 
-def _identity(name: str, body: dict) -> tuple:
+# Chips that joined existing entries after the snapshot was taken: the A30, whose host overheads are
+# transferred from the A100's (scripts/transfer_part.py). A current entry is matched to its snapshot
+# entry without them, since its value, unit, method and transfer are the snapshot's unchanged.
+JOINED_AFTER_SNAPSHOT = {"a30"}
+
+
+def _identity(name: str, body: dict, drop: frozenset = frozenset()) -> tuple:
     sc = body["scope"]
-    return (name, tuple(sc.get("hardware", ())), tuple(sc.get("model", ())) + tuple("tokenizer:" + t for t in sc.get("tokenizer", ())), body["method"])
+    return (name, tuple(h for h in sc.get("hardware", ()) if h not in drop), tuple(sc.get("model", ())) + tuple("tokenizer:" + t for t in sc.get("tokenizer", ())), body["method"])
 
 
 def test_every_value_is_carried_to_its_new_key_unchanged():
@@ -113,7 +119,7 @@ def test_every_value_is_carried_to_its_new_key_unchanged():
     after = {}
     for e in CURRENT:
         name, body = _split(e)
-        key = _identity(name, body)
+        key = _identity(name, body, frozenset(JOINED_AFTER_SNAPSHOT))
         assert key not in after, f"{key} is stated twice"
         after[key] = body
     assert set(ADDED_AFTER_SNAPSHOT) <= set(after), "a listed later addition is gone"
@@ -125,6 +131,8 @@ def test_every_value_is_carried_to_its_new_key_unchanged():
         new.pop("sources", None)
         new.pop("code_ids")
         new["scope"] = {k: v for k, v in new["scope"].items() if k != "host_cpu"}
+        if "hardware" in new["scope"]:
+            new["scope"]["hardware"] = [h for h in new["scope"]["hardware"] if h not in JOINED_AFTER_SNAPSHOT]
         want = {k: v for k, v in old.items() if k != "name"}
         assert new == want, f"{key}: a field other than the keys changed"
 
