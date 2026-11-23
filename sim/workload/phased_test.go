@@ -21,7 +21,7 @@ func phasedSpec() *WorkloadSpec {
 // A phased workload yields each phase's own count, labelled, in phase order, with identifiers
 // running on, and the same spec yields the same requests.
 func TestGeneratePhased_CountsLabelsAndDeterminism(t *testing.T) {
-	a, err := GeneratePhased(phasedSpec())
+	a, _, err := GeneratePhased(phasedSpec())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestGeneratePhased_CountsLabelsAndDeterminism(t *testing.T) {
 			t.Errorf("request %d is %s in phase %q, want request_%d in %q", i, r.ID, r.Phase, i, want)
 		}
 	}
-	b, err := GeneratePhased(phasedSpec())
+	b, _, err := GeneratePhased(phasedSpec())
 	if err != nil {
 		t.Fatal(err)
 	}

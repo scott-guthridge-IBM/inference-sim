@@ -73,8 +73,6 @@ func (s *WorkloadSpec) validatePhases() error {
 			return fmt.Errorf("client %q: a phased workload limits concurrency per phase (phases[].concurrency), not per client", c.ID)
 		case c.Lifecycle != nil:
 			return fmt.Errorf("client %q: lifecycle windows and phases both stage a workload; a phased workload stages by phases", c.ID)
-		case c.Reasoning != nil && c.Reasoning.MultiTurn != nil, c.ClosedLoop != nil && *c.ClosedLoop:
-			return fmt.Errorf("client %q: a phased workload runs single-request clients; closed-loop sessions in a phase are not supported yet (inference-sim#1926 follow-up)", c.ID)
 		}
 	}
 	for _, ph := range s.Phases {
@@ -82,7 +80,82 @@ func (s *WorkloadSpec) validatePhases() error {
 			return fmt.Errorf("phase %q has no client", ph.Name)
 		}
 	}
+	for _, ph := range s.Phases {
+		if err := validatePhaseSessions(ph, clients); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// validatePhaseSessions checks the session clients of phase ph, the ones the drain gate can run:
+// a concurrency-limited phase whose one client runs closed-loop multi-turn sessions with no think
+// time, and whose num_requests is a whole number of sessions (num_requests / max_rounds of them).
+// The phase's slots take its sessions' ready rounds from one queue (PhaseGate). Every other
+// session client in a phase is refused, naming what is not supported yet.
+func validatePhaseSessions(ph PhaseSpec, clients []ClientSpec) error {
+	var members []ClientSpec
+	sessionClient := -1
+	for _, c := range clients {
+		if c.Phase != ph.Name {
+			continue
+		}
+		members = append(members, c)
+		if (c.Reasoning != nil && c.Reasoning.MultiTurn != nil) || (c.ClosedLoop != nil && *c.ClosedLoop) {
+			sessionClient = len(members) - 1
+		}
+	}
+	if sessionClient < 0 {
+		return nil
+	}
+	c := members[sessionClient]
+	const followUp = "not supported yet (inference-sim#1926 follow-up)"
+	switch {
+	case c.Reasoning == nil || c.Reasoning.MultiTurn == nil:
+		return fmt.Errorf("client %q: closed_loop without reasoning.multi_turn in a phase is %s", c.ID, followUp)
+	case !isClosedLoop(&c):
+		return fmt.Errorf("client %q: open-loop sessions (closed_loop: false) in a phase are %s; a phase runs closed-loop sessions", c.ID, followUp)
+	case ph.Concurrency <= 0:
+		return fmt.Errorf("client %q: closed-loop sessions in phase %q, which has no concurrency limit, are %s; give the phase a concurrency", c.ID, ph.Name, followUp)
+	case len(members) > 1:
+		return fmt.Errorf("phase %q: a phase with closed-loop sessions has one client, the session client %q; a phase of several clients with sessions is %s", ph.Name, c.ID, followUp)
+	case c.Reasoning.MultiTurn.ThinkTimeUs != 0:
+		return fmt.Errorf("client %q: think_time_us %d in concurrency-limited phase %q; think time between a session's rounds in a concurrency-limited phase is %s (set think_time_us: 0)",
+			c.ID, c.Reasoning.MultiTurn.ThinkTimeUs, ph.Name, followUp)
+	case c.Reasoning.MultiTurn.SingleSession:
+		return fmt.Errorf("client %q: single_session in a phase is %s", c.ID, followUp)
+	case c.Reasoning.MultiTurn.MaxRounds <= 0:
+		return fmt.Errorf("client %q: a session client in phase %q needs max_rounds > 0, got %d", c.ID, ph.Name, c.Reasoning.MultiTurn.MaxRounds)
+	case ph.NumRequests%int64(c.Reasoning.MultiTurn.MaxRounds) != 0:
+		return fmt.Errorf("phase %q: num_requests %d is not a multiple of client %q's max_rounds %d: the phase runs num_requests / max_rounds sessions",
+			ph.Name, ph.NumRequests, c.ID, c.Reasoning.MultiTurn.MaxRounds)
+	}
+	return nil
+}
+
+// SessionPhases returns the names of the phases that run closed-loop sessions: the phases whose
+// client is a session client (validatePhaseSessions). Nil when there are none.
+func (s *WorkloadSpec) SessionPhases() []string {
+	clients := append([]ClientSpec{}, s.Clients...)
+	clients = append(clients, ExpandCohorts(s.Cohorts)...)
+	var out []string
+	for _, ph := range s.Phases {
+		if _, ok := phaseSessionClient(ph, clients); ok {
+			out = append(out, ph.Name)
+		}
+	}
+	return out
+}
+
+// phaseSessionClient returns the closed-loop session client of phase ph, if it has one.
+func phaseSessionClient(ph PhaseSpec, clients []ClientSpec) (*ClientSpec, bool) {
+	for i := range clients {
+		c := &clients[i]
+		if c.Phase == ph.Name && c.Reasoning != nil && c.Reasoning.MultiTurn != nil && isClosedLoop(c) {
+			return c, true
+		}
+	}
+	return nil, false
 }
 
 func (s *WorkloadSpec) phaseNames() []string {
@@ -108,12 +181,17 @@ func cohortLifecycleMarker(c CohortSpec) *LifecycleSpec {
 // sequence in every phase that names it, which is what lets a measured phase hit the cache the
 // warm-up filled. Request identifiers run on across the phases. Each request carries its phase.
 // The drain gate (NewPhaseGate) places the phases on the clock.
-func GeneratePhased(spec *WorkloadSpec) ([]*sim.Request, error) {
+//
+// A phase of closed-loop sessions (validatePhaseSessions) yields round 0 of each of its
+// NumRequests / MaxRounds sessions, in the order the sessions start, and their blueprints: the
+// session manager generates every later round when the one before it ends, from the round's own
+// streams, so a round's contents do not depend on when the rounds before it completed (DEV-6).
+func GeneratePhased(spec *WorkloadSpec) ([]*sim.Request, []SessionBlueprint, error) {
 	if err := validateAndExpandSpec(spec); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(spec.Phases) == 0 {
-		return nil, fmt.Errorf("GeneratePhased: the workload has no phases")
+		return nil, nil, fmt.Errorf("GeneratePhased: the workload has no phases")
 	}
 	allClients := append([]ClientSpec{}, spec.Clients...)
 	if len(spec.Cohorts) > 0 {
@@ -121,6 +199,7 @@ func GeneratePhased(spec *WorkloadSpec) ([]*sim.Request, error) {
 	}
 	prefixes := generatePrefixTokens(allClients, spec.Seed)
 	var out []*sim.Request
+	var blueprints []SessionBlueprint
 	for _, ph := range spec.Phases {
 		var members []ClientSpec
 		var idx []int
@@ -143,12 +222,21 @@ func GeneratePhased(spec *WorkloadSpec) ([]*sim.Request, error) {
 			preps = append(preps, clientPrep{idx: i, client: &allClients[i], specSeed: spec.Seed,
 				rate: rates[k], prefix: prefixes[allClients[i].PrefixGroup]})
 		}
-		src, _, _, err := assembleLazySourceFromPreps(preps, prefixes, allClients, spec.Seed, 1<<62, ph.NumRequests)
-		if err != nil {
-			return nil, fmt.Errorf("phase %q: %w", ph.Name, err)
+		// The source counts every round its sessions plan against the cap, in arrival order, and
+		// yields round 0 of each: the first NumRequests rounds belong to at least NumRequests /
+		// MaxRounds sessions, so a session phase takes the round 0 of the first that many.
+		want := ph.NumRequests
+		sc, sessionPhase := phaseSessionClient(ph, allClients)
+		if sessionPhase {
+			want = ph.NumRequests / int64(sc.Reasoning.MultiTurn.MaxRounds)
 		}
-		n := 0
-		for {
+		src, phaseBlueprints, _, err := assembleLazySourceFromPreps(preps, prefixes, allClients, spec.Seed, 1<<62, ph.NumRequests)
+		if err != nil {
+			return nil, nil, fmt.Errorf("phase %q: %w", ph.Name, err)
+		}
+		kept := map[string]bool{}
+		var n int64
+		for !sessionPhase || n < want {
 			r, ok := src.Next()
 			if !ok {
 				break
@@ -156,16 +244,28 @@ func GeneratePhased(spec *WorkloadSpec) ([]*sim.Request, error) {
 			r.ID = fmt.Sprintf("request_%d", len(out))
 			r.Phase = sim.Phase(ph.Name)
 			out = append(out, r)
+			kept[r.SessionID] = true
 			n++
 		}
 		if err := src.Err(); err != nil {
-			return nil, fmt.Errorf("phase %q: %w", ph.Name, err)
+			return nil, nil, fmt.Errorf("phase %q: %w", ph.Name, err)
 		}
-		if int64(n) != ph.NumRequests {
-			return nil, fmt.Errorf("phase %q generated %d requests, not its num_requests %d", ph.Name, n, ph.NumRequests)
+		if n != want {
+			what := "requests"
+			if sessionPhase {
+				what = "sessions"
+			}
+			return nil, nil, fmt.Errorf("phase %q generated %d %s, not the %d its num_requests %d makes", ph.Name, n, what, want, ph.NumRequests)
+		}
+		if sessionPhase {
+			for _, bp := range phaseBlueprints {
+				if kept[bp.SessionID] {
+					blueprints = append(blueprints, bp)
+				}
+			}
 		}
 	}
-	return out, nil
+	return out, blueprints, nil
 }
 
 // OpenLoopAccumulate reports whether the workload's session clients all grow their context by

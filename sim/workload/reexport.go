@@ -277,6 +277,7 @@ func copyReExportMetadata(rec *TraceRecord, req *sim.Request) {
 	rec.AudioTokens = req.AudioTokenCount
 	rec.VideoTokens = req.VideoTokenCount
 	rec.ReasonRatio = req.ReasonRatio
+	rec.Phase = string(req.Phase) // a phased trace names every request's phase (#1926)
 }
 
 // reexportStatus maps a replayed request's terminal state to the trace Status string,
