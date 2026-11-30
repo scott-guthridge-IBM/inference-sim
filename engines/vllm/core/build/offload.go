@@ -599,6 +599,7 @@ func statedConnectorOptions(c *engineconfig.ConnectorOptions) []string {
 	add(c.LazyOffload != nil, "lazy_offload")
 	add(c.BlocksPerChunk != 0, "blocks_per_chunk")
 	add(c.KVLoadFailurePolicy != "", "kv_load_failure_policy")
+	add(c.OffloadPromptOnly != nil, "offload_prompt_only")
 	return out
 }
 

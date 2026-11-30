@@ -43,6 +43,10 @@ type ConnectorOptions struct {
 	// p2p tier, the host memory of a peer instance (tiering/p2p/manager.py:232-246). A tier on a
 	// device (fs, obj) is one of the offload block's tiers instead.
 	SecondaryTiers []map[string]any `yaml:"secondary_tiers,omitempty"`
+	// OffloadPromptOnly is the OffloadingConnector's offload_prompt_only: whether only a request's
+	// prompt blocks are offloaded, or its generated blocks too (vllm/v1/kv_offload/base.py:617-623
+	// @4ba787ec). Nil is unstated, vLLM's default true.
+	OffloadPromptOnly *bool `yaml:"offload_prompt_only,omitempty"`
 }
 
 // kvLoadFailurePolicies is vLLM v0.32.0's closed literal (vllm/config/kv_transfer.py:117@0fda86a3).
