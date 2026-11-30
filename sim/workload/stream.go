@@ -579,6 +579,7 @@ func (s *clientStreamState) buildSession(startTime int64) ([]*sim.Request, error
 	}
 	for _, req := range reasoningReqs {
 		req.Deadline = computeDeadline(req.ArrivalTime, s.client.Timeout, true)
+		req.Streaming = s.client.Streaming
 		req.SLOTargetUs = derefInt64(s.client.SLOTargetUs)
 	}
 	return reasoningReqs, nil
@@ -1002,6 +1003,7 @@ func assembleLazySourceFromPreps(
 				SLOClass:      p.client.SLOClass,
 				Model:         p.client.Model,
 				Adapter:       p.client.Adapter,
+				Streaming:     p.client.Streaming,
 				SLOTargetUs:   derefInt64(p.client.SLOTargetUs),
 			})
 		}

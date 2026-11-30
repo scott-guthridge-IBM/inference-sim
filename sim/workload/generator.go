@@ -141,6 +141,7 @@ func generateConcurrencySeedsAndBlueprints(
 				SLOClass:        client.SLOClass,
 				Model:           client.Model,
 				Adapter:         client.Adapter,
+				Streaming:       client.Streaming,
 				SLOTargetUs:     derefInt64(client.SLOTargetUs),
 			})
 		}
@@ -486,6 +487,7 @@ func generateRequestsForWindow(
 			// BC-3: Set Deadline on all reasoning requests
 			for _, req := range reasoningReqs {
 				req.Deadline = computeDeadline(req.ArrivalTime, client.Timeout, true)
+				req.Streaming = client.Streaming
 			}
 
 			// BC-5: Filter rounds outside window boundary
@@ -545,6 +547,7 @@ func generateRequestsForWindow(
 			// BC-3: Set Deadline on all reasoning requests
 			for _, req := range reasoningReqs {
 				req.Deadline = computeDeadline(req.ArrivalTime, client.Timeout, true)
+				req.Streaming = client.Streaming
 			}
 
 			// BC-5: Filter rounds outside window boundary
