@@ -28,6 +28,14 @@ import (
 // that finds the queue empty takes the next round to join it. A round is sent at the clock its
 // slot freed, and its client deadline counts from then. A session phase drains when no round of
 // it is queued or in flight and every one of its sessions has ended.
+//
+// Think time (multi_turn.think_time_us) frees the slot while the client thinks: a follow-up is
+// ready at the end of the round before it plus the think time (its generated arrival), and a slot
+// that takes it before then sends it when it is ready. The phase's one client has one constant
+// think time, and rounds end in clock order, so rounds become ready in the order they join the
+// queue: a slot that takes the queue's front never passes over a round ready sooner, and sending
+// that front when it is ready is the same as the slot waiting free until a round is ready. The
+// gate checks that order (FollowUps).
 type PhaseGate struct {
 	phases []*gatePhase
 	of     map[string]int // request ID -> phase index
@@ -53,6 +61,10 @@ type gatePhase struct {
 	sessions bool
 	inFlight int
 	live     int
+	// readyAt is the clock each queued follow-up is ready at (its generated arrival: the end of
+	// its session's round before it plus the think time); lastReady the latest of them so far.
+	readyAt   map[string]int64
+	lastReady int64
 }
 
 // NewPhaseGate groups requests by their Phase label into the header's phases. It returns the
@@ -153,10 +165,16 @@ func (p *gatePhase) take(n int, now int64, sentNow bool) []*sim.Request {
 	for _, r := range out {
 		switch {
 		case sentNow && p.sessions:
-			if r.Deadline > 0 {
-				r.Deadline += now - r.ArrivalTime
+			// A follow-up is sent no sooner than it is ready (think time); round 0 is ready at once.
+			at := now
+			if ready, ok := p.readyAt[r.ID]; ok {
+				at = max(now, ready)
+				delete(p.readyAt, r.ID)
 			}
-			r.ArrivalTime = now
+			if r.Deadline > 0 {
+				r.Deadline += at - r.ArrivalTime
+			}
+			r.ArrivalTime = at
 		case sentNow:
 			r.ArrivalTime = now
 		default:
@@ -201,8 +219,8 @@ func (g *PhaseGate) Ended(req *sim.Request, at int64) []*sim.Request {
 // FollowUps is called, after Ended, with the follow-up rounds the session driver generated when
 // req ended (none when its session ended). It returns the requests to send now. A request outside
 // a session phase sends its follow-ups as they are. A session phase's follow-up joins the back of
-// its queue and is sent at once if a slot is free, at the clock req's end freed it or clock,
-// whichever is later. When the phase has drained, the next phase's first requests are sent too.
+// its queue and is sent at once if a slot is free, at the latest of the clock req's end freed it,
+// clock and the clock the follow-up is ready at (its generated arrival, after the think time). When the phase has drained, the next phase's first requests are sent too.
 // A request the gate has not seen end (the run passed its horizon) queues its follow-ups unsent,
 // for Unsent; a second call for one request is ignored.
 func (g *PhaseGate) FollowUps(req *sim.Request, followUps []*sim.Request, clock int64) []*sim.Request {
@@ -216,6 +234,17 @@ func (g *PhaseGate) FollowUps(req *sim.Request, followUps []*sim.Request, clock 
 	g.heard[req.ID] = true
 	p := g.phases[i]
 	for _, f := range followUps {
+		// The order matters only while a round that joined earlier is not ready yet: with no think
+		// time every round is ready by its end, and the clients' receive instants may interleave.
+		if f.ArrivalTime < p.lastReady && p.lastReady > clock {
+			panic(fmt.Sprintf("phase gate: follow-up %s of session phase %q is ready at %d, before %d, when a round that joined the queue earlier is ready: rounds must become ready in the order they join (one constant think time)",
+				f.ID, p.spec.Name, f.ArrivalTime, p.lastReady))
+		}
+		p.lastReady = max(p.lastReady, f.ArrivalTime)
+		if p.readyAt == nil {
+			p.readyAt = map[string]int64{}
+		}
+		p.readyAt[f.ID] = f.ArrivalTime
 		f.Phase = sim.Phase(p.spec.Name)
 		g.of[f.ID] = i
 		p.pending = append(p.pending, f)

@@ -32,8 +32,13 @@ func roundZero(sessions ...string) []*sim.Request {
 // driveSessionGate runs a session phase "p" (then a plain phase "after" of one request) through
 // the gate as the cluster and the session driver do: each request sent ends dur(session, round)
 // after its send, the gate hears the end (Ended), then the round's follow-up, the session's next
-// round while it has one of rounds (FollowUps). It returns every send in order.
+// round while it has one of rounds (FollowUps), ready think after the end (its generated
+// arrival). It returns every send in order.
 func driveSessionGate(t *testing.T, sessions []string, rounds, slots int, dur func(string, int) int64) []gateSend {
+	return driveSessionGateThink(t, sessions, rounds, slots, 0, dur)
+}
+
+func driveSessionGateThink(t *testing.T, sessions []string, rounds, slots int, think int64, dur func(string, int) int64) []gateSend {
 	t.Helper()
 	reqs := append(roundZero(sessions...), &sim.Request{ID: "after0", Phase: "after", State: sim.StateQueued})
 	phases := []trace.Phase{{Name: "p", Concurrency: slots}, {Name: "after", OffsetUs: 7}}
@@ -66,7 +71,7 @@ func driveSessionGate(t *testing.T, sessions []string, rounds, slots int, dur fu
 		var next []*sim.Request
 		if f.req.RoundIndex+1 < rounds {
 			next = append(next, &sim.Request{ID: fmt.Sprintf("%s%d", f.req.SessionID, f.req.RoundIndex+1),
-				SessionID: f.req.SessionID, RoundIndex: f.req.RoundIndex + 1, ArrivalTime: f.end, State: sim.StateQueued})
+				SessionID: f.req.SessionID, RoundIndex: f.req.RoundIndex + 1, ArrivalTime: f.end + think, State: sim.StateQueued})
 		}
 		send(g.FollowUps(f.req, next, f.end))
 	}
@@ -286,7 +291,6 @@ func TestPhasedSpec_SessionPhaseRefusals(t *testing.T) {
 		edit   func(*WorkloadSpec)
 		expect string
 	}{
-		{"think time", func(s *WorkloadSpec) { s.Clients[0].Reasoning.MultiTurn.ThinkTimeUs = 1000 }, "think_time_us 1000"},
 		{"not a multiple of max_rounds", func(s *WorkloadSpec) { s.Phases[0].NumRequests = 13 }, "not a multiple"},
 		{"no concurrency limit", func(s *WorkloadSpec) { s.Phases[0].Concurrency = 0 }, "no concurrency limit"},
 		{"mixed phase", func(s *WorkloadSpec) { s.Clients = append(s.Clients, plain) }, "one client"},
@@ -311,6 +315,71 @@ func TestPhasedSpec_SessionPhaseRefusals(t *testing.T) {
 	if err := sessionPhaseSpec(4, 3, 2).Validate(); err != nil {
 		t.Errorf("the valid session phase is refused: %v", err)
 	}
+	thinking := sessionPhaseSpec(4, 3, 2)
+	thinking.Clients[0].Reasoning.MultiTurn.ThinkTimeUs = 1000
+	if err := thinking.Validate(); err != nil {
+		t.Errorf("a session phase with think time is refused: %v", err)
+	}
+}
+
+// Think time frees the slot while the client thinks: the worked case above with a 3 us think
+// time. A follow-up is ready 3 after its round ends; a freed slot takes the queue's front, sent
+// no sooner than it is ready. By hand:
+//
+//	t=0  send A0, B0                                   queue [C0]
+//	t=10 A0 ends: the slot takes C0 (ready) at 10;     A1 (ready 13) joins: queue [A1]
+//	     (a slot held through the think would send A1 at 13 and keep C0 waiting)
+//	t=15 B0 ends: the slot takes A1 at 15;             B1 (ready 18) joins
+//	t=19 A1 ends: the slot takes B1 at 19;             A2 (ready 22) joins
+//	t=22 C0 ends: the slot takes A2 at 22;             C1 (ready 25) joins
+//	t=25 A2 ends, A done: the slot takes C1 at 25
+//	t=29 B1 ends, queue empty: B2 (ready 32) joins and is sent when ready, at 32
+//	t=37 B2 ends, B done
+//	t=45 C1 ends: C2 (ready 48) is sent at 48; it ends at 53, the phase drains; "after" at 60
+func TestPhaseGate_ThinkTimeFreesTheSlot(t *testing.T) {
+	d := map[string]int64{"A0": 10, "B0": 15, "C0": 12, "A1": 4, "B1": 10, "A2": 3, "C1": 20, "B2": 5, "C2": 5}
+	got := driveSessionGateThink(t, []string{"A", "B", "C"}, 3, 2, 3, func(s string, r int) int64 { return d[fmt.Sprintf("%s%d", s, r)] })
+	want := []gateSend{{"A", 0, 0}, {"B", 0, 0}, {"C", 0, 10}, {"A", 1, 15}, {"B", 1, 19}, {"A", 2, 22},
+		{"C", 1, 25}, {"B", 2, 32}, {"C", 2, 48}, {"after", 0, 60}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("sends\n got %v\nwant %v", got, want)
+	}
+}
+
+// A follow-up sent after its think time keeps its client deadline the same span after its send
+// as after its generated arrival.
+func TestPhaseGate_ThinkTimeDeadlineCountsFromTheSend(t *testing.T) {
+	reqs := roundZero("X")
+	g, initial, err := NewPhaseGateWithSessions([]trace.Phase{{Name: "p", Concurrency: 1}}, reqs, []string{"p"})
+	if err != nil || len(initial) != 1 {
+		t.Fatalf("initial %v, err %v", initial, err)
+	}
+	if out := g.Ended(reqs[0], 10); len(out) != 0 {
+		t.Fatalf("X0's end sent %d requests", len(out))
+	}
+	fu := &sim.Request{ID: "X1", SessionID: "X", RoundIndex: 1, ArrivalTime: 40, Deadline: 140} // think 30
+	out := g.FollowUps(reqs[0], []*sim.Request{fu}, 10)
+	if len(out) != 1 || fu.ArrivalTime != 40 || fu.Deadline != 140 {
+		t.Fatalf("sends %v: X1 at %d deadline %d, want at 40 (ready) deadline 140", out, fu.ArrivalTime, fu.Deadline)
+	}
+}
+
+// Rounds must become ready in the order they join the queue: a follow-up ready before one that
+// joined earlier and is still thinking is refused loudly, since the gate would send it late.
+func TestPhaseGate_ThinkTimeOutOfOrderReadinessPanics(t *testing.T) {
+	reqs := roundZero("X", "Y")
+	g, _, err := NewPhaseGateWithSessions([]trace.Phase{{Name: "p", Concurrency: 1}}, reqs, []string{"p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Ended(reqs[0], 10)
+	g.FollowUps(reqs[0], []*sim.Request{{ID: "X1", SessionID: "X", RoundIndex: 1, ArrivalTime: 100}}, 10)
+	defer func() {
+		if recover() == nil {
+			t.Error("a follow-up ready at 50, before X1 (100, still thinking at 20), was accepted")
+		}
+	}()
+	g.FollowUps(reqs[1], []*sim.Request{{ID: "Y1", SessionID: "Y", RoundIndex: 1, ArrivalTime: 50}}, 20)
 }
 
 // A concurrency-limited phase handed a session's later round in a list (a replayed trace) is

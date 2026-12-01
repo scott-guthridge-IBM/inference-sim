@@ -89,8 +89,9 @@ func (s *WorkloadSpec) validatePhases() error {
 }
 
 // validatePhaseSessions checks the session clients of phase ph, the ones the drain gate can run:
-// a concurrency-limited phase whose one client runs closed-loop multi-turn sessions with no think
-// time, and whose num_requests is a whole number of sessions (num_requests / max_rounds of them).
+// a concurrency-limited phase whose one client runs closed-loop multi-turn sessions, and whose
+// num_requests is a whole number of sessions (num_requests / max_rounds of them). Think time
+// frees the round's slot while the client thinks (PhaseGate).
 // The phase's slots take its sessions' ready rounds from one queue (PhaseGate). Every other
 // session client in a phase is refused, naming what is not supported yet.
 func validatePhaseSessions(ph PhaseSpec, clients []ClientSpec) error {
@@ -119,9 +120,6 @@ func validatePhaseSessions(ph PhaseSpec, clients []ClientSpec) error {
 		return fmt.Errorf("client %q: closed-loop sessions in phase %q, which has no concurrency limit, are %s; give the phase a concurrency", c.ID, ph.Name, followUp)
 	case len(members) > 1:
 		return fmt.Errorf("phase %q: a phase with closed-loop sessions has one client, the session client %q; a phase of several clients with sessions is %s", ph.Name, c.ID, followUp)
-	case c.Reasoning.MultiTurn.ThinkTimeUs != 0:
-		return fmt.Errorf("client %q: think_time_us %d in concurrency-limited phase %q; think time between a session's rounds in a concurrency-limited phase is %s (set think_time_us: 0)",
-			c.ID, c.Reasoning.MultiTurn.ThinkTimeUs, ph.Name, followUp)
 	case c.Reasoning.MultiTurn.SingleSession:
 		return fmt.Errorf("client %q: single_session in a phase is %s", c.ID, followUp)
 	case c.Reasoning.MultiTurn.MaxRounds <= 0:
