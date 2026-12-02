@@ -513,6 +513,7 @@ func (e *Engine) schedule(now engine.Time) (engine.Batch, error) {
 		return engine.Batch{}, nil
 	}
 	cb := e.core.Schedule()
+	e.off.collect(cb.ID, now)
 	return e.admit(cb, now)
 }
 
@@ -528,6 +529,7 @@ func (e *Engine) scheduleQueued(now engine.Time) (engine.Batch, error) {
 	executed := false
 	if res.Scheduled != nil {
 		cb := *res.Scheduled
+		e.off.collect(cb.ID, now)
 		var err error
 		if b, err = e.batchOf(cb); err != nil {
 			return engine.Batch{}, err
@@ -1076,7 +1078,7 @@ func (e *Engine) TransferDone(id engine.TransferID, ok bool, now engine.Time) er
 	}
 	if e.off != nil {
 		// The offload's and the P/D connector's transfers are one sequence of IDs (newEngine).
-		if err := e.off.done(id, ok); !errors.Is(err, engine.ErrUnknownTransfer) {
+		if err := e.off.done(id, ok, now); !errors.Is(err, engine.ErrUnknownTransfer) {
 			return err
 		}
 	}

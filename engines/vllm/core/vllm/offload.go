@@ -144,10 +144,19 @@ type offload struct {
 	// flushed are, by the core batch whose metadata names them, the jobs its worker finishes
 	// before the batch runs (handle_preemptions), which that batch's output reports.
 	flushed map[int][]int
-	// completed are the jobs completed since the last applied output, and recv the requests whose
-	// load completed.
+	// completed are the jobs completed and not yet reported, and recv the requests whose load
+	// completed and is not yet reported.
 	completed []int
 	recv      map[string]bool
+	// landed is when each completed job ended, and recvAt when each request's load did. collectAt
+	// is, by core batch, the clock its worker collects finished transfers: vLLM's runner starts a
+	// step's loads and then calls get_finished as it leaves the connector's context, right after
+	// launching the step's forward (_get_kv_connector_output, kv_connector_model_runner_mixin.py
+	// @v0.30.0), and an empty step does the same through kv_connector_no_forward. A transfer that
+	// ends after that is reported by the next step.
+	landed    map[int]engine.Time
+	recvAt    map[string]engine.Time
+	collectAt map[int]engine.Time
 	// loadReq are the loads in flight, by job, with their request.
 	loadReq map[int]string
 	// lastFlush are the last schedule's jobs_to_flush, for a test.
@@ -361,9 +370,10 @@ func (o *offload) groupSizes(id engine.TransferID) []int {
 	return o.groups[id]
 }
 
-// done records a transfer's end for the next applied output. A failed transfer is refused: vLLM
-// v0.32.0's offloading worker asserts every job succeeds (worker.py:293-294@5df63a72).
-func (o *offload) done(id engine.TransferID, ok bool) error {
+// done records a transfer's end at clock at, for the first applied output whose worker collects
+// after it (take). A failed transfer is refused: vLLM v0.32.0's offloading worker asserts every
+// job succeeds (worker.py:293-294@5df63a72).
+func (o *offload) done(id engine.TransferID, ok bool, at engine.Time) error {
 	if o == nil {
 		return engine.ErrUnknownTransfer
 	}
@@ -382,47 +392,83 @@ func (o *offload) done(id engine.TransferID, ok bool) error {
 		return fmt.Errorf("vllm: offload transfer %d failed, which vLLM's offloading worker does not support "+
 			"(it asserts success, offloading/worker.py:293-294@5df63a72)", id)
 	}
-	o.complete(j)
+	o.complete(j, at)
 	return nil
 }
 
-func (o *offload) complete(j int) {
+// collect records that core batch's worker collects finished transfers at clock at: when the
+// batch is scheduled, every batch, whether or not it runs a forward pass.
+func (o *offload) collect(batch int, at engine.Time) {
+	if o == nil {
+		return
+	}
+	if o.collectAt == nil {
+		o.collectAt = map[int]engine.Time{}
+	}
+	o.collectAt[batch] = at
+}
+
+// complete records job j as ended at clock at.
+func (o *offload) complete(j int, at engine.Time) {
 	id := o.ids[j]
 	delete(o.jobs, id)
 	delete(o.groups, id)
 	delete(o.ids, j)
 	delete(o.flushed, j)
 	o.completed = append(o.completed, j)
+	if o.landed == nil {
+		o.landed, o.recvAt = map[int]engine.Time{}, map[string]engine.Time{}
+	}
+	o.landed[j] = at
 	if r, isLoad := o.loadReq[j]; isLoad {
 		delete(o.loadReq, j)
 		o.recv[r] = true
+		o.recvAt[r] = at
 	}
 }
 
-// take is the outcome the workers report with batch's applied output, once: the jobs completed
-// since the last, and the jobs batch's own metadata flushed, each by every worker, in job order, and the requests whose
-// load completed, by request ID (the transport's order, oracle/mocks.json).
+// take is the outcome the workers report with batch's applied output, once: the jobs that ended
+// by the time batch's worker collected (collect), and the jobs batch's own metadata flushed, each
+// by every worker, in job order, and the requests whose load ended by then, by request ID (the
+// transport's order, oracle/mocks.json). A job that ended later waits for the next output. A batch
+// with no collection clock reports every job ended so far.
 func (o *offload) take(batch int) (jobs []offloading.Completion, recv []string) {
 	if o == nil {
 		return nil, nil
 	}
+	cut, timed := o.collectAt[batch]
+	delete(o.collectAt, batch)
 	for _, j := range o.flushed[batch] {
 		if id, inFlight := o.ids[j]; inFlight {
+			// handle_preemptions waits for a flushed job before the batch runs, so the batch's
+			// own collection always sees it.
 			o.early[id] = true
-			o.complete(j)
+			o.complete(j, cut)
 		}
 	}
 	delete(o.flushed, batch)
 	o.tierStep()
 	sort.Ints(o.completed)
+	var later []int
 	for _, j := range o.completed {
+		if timed && o.landed[j] > cut {
+			later = append(later, j)
+			continue
+		}
+		delete(o.landed, j)
 		jobs = append(jobs, offloading.Completion{Job: j, Workers: o.conn.Workers()})
 	}
+	laterRecv := map[string]bool{}
 	for r := range o.recv {
+		if timed && o.recvAt[r] > cut {
+			laterRecv[r] = true
+			continue
+		}
+		delete(o.recvAt, r)
 		recv = append(recv, r)
 	}
 	sort.Strings(recv)
-	o.completed, o.recv = nil, map[string]bool{}
+	o.completed, o.recv = later, laterRecv
 	return jobs, recv
 }
 
