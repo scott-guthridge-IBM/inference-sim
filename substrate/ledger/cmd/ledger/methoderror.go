@@ -19,7 +19,7 @@ import (
 var generations = map[string]string{
 	"h100": "Hopper", "h200": "Hopper",
 	"b200": "Blackwell", "b300": "Blackwell", "gb200-nvl72": "Blackwell", "gb300": "Blackwell",
-	"a100-sxm": "Ampere", "a100-80": "Ampere",
+	"a100-sxm": "Ampere", "a100-80": "Ampere", "a30": "Ampere",
 	"l40s":              "Ada",
 	"rtx6000pro-server": "RTXBlackwell",
 }

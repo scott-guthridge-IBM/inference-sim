@@ -532,10 +532,12 @@ func KVOffloadBlockFromDeployment(o *deployment.Offload) (*KVOffloadBlock, error
 	// its deployment states, and the spec_module_path that selects it is not a compatibility-engine
 	// option.
 	store := engineconfig.StoreSpec(o)
+	var storePromptOnly *bool
 	if c, err := engineconfig.DecodeConnectorOptions(o.ConnectorOptions); err != nil {
 		return nil, fmt.Errorf("offload.connector_options: %w", err)
 	} else if c != nil && store && len(c.SecondaryTiers) == 0 && onlySpecModulePath(c) {
-		// the store's selector alone
+		// the store's selector, and whether generated blocks are offloaded as well
+		storePromptOnly = c.OffloadPromptOnly
 	} else if c != nil && (len(c.SecondaryTiers) == 0 || len(statedConnectorOptions(c)) > 0) {
 		// A block stating only secondary_tiers names vLLM's p2p tier (engineconfig.ConnectorOptions
 		// accepts no other), which the v0.33.0 engine builds itself (core/vllm offloadtiers_p2p.go);
@@ -587,15 +589,26 @@ func KVOffloadBlockFromDeployment(o *deployment.Offload) (*KVOffloadBlock, error
 		ep := o.EvictionPolicy
 		block.EvictionPolicy = &ep
 	}
+	block.OffloadPromptOnly = storePromptOnly
 	return block, nil
 }
 
 // statedConnectorOptions are the connector options c states, by their scenario field names, in
 // declaration order, other than secondary_tiers (KVOffloadBlockFromDeployment).
-// onlySpecModulePath reports whether the only connector option a block states is spec_module_path.
+// onlySpecModulePath reports whether a block states spec_module_path and no connector option
+// other than offload_prompt_only, which the compatibility engine models (KVOffloadBlock).
 func onlySpecModulePath(c *engineconfig.ConnectorOptions) bool {
-	s := statedConnectorOptions(c)
-	return len(s) == 1 && s[0] == "spec_module_path"
+	path := false
+	for _, s := range statedConnectorOptions(c) {
+		switch s {
+		case "spec_module_path":
+			path = true
+		case "offload_prompt_only":
+		default:
+			return false
+		}
+	}
+	return path
 }
 
 func statedConnectorOptions(c *engineconfig.ConnectorOptions) []string {
@@ -613,6 +626,7 @@ func statedConnectorOptions(c *engineconfig.ConnectorOptions) []string {
 	add(c.BlocksPerChunk != 0, "blocks_per_chunk")
 	add(c.KVLoadFailurePolicy != "", "kv_load_failure_policy")
 	add(c.SpecModulePath != "", "spec_module_path")
+	add(c.OffloadPromptOnly != nil, "offload_prompt_only")
 	return out
 }
 

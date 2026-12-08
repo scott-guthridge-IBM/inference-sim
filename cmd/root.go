@@ -887,19 +887,30 @@ func inferenceCommand(cmd *cobra.Command, command string, evaluate func(*inferen
 		if cmd.Flags().Changed("num-requests") {
 			logrus.Fatalf("--num-requests cannot be used with a phased workload: each phase states its num_requests")
 		}
-		phased, gErr := workload.GeneratePhased(spec)
+		// A phase of closed-loop sessions yields round 0 of each session and its blueprint; the
+		// gate queues each later round the session manager generates (PhaseGate.FollowUps).
+		phased, phaseSessions, gErr := workload.GeneratePhased(spec)
 		if gErr != nil {
 			logrus.Fatalf("Failed to build the phased workload: %v", gErr)
 		}
 		var initial []*sim.Request
 		workload.FoldAllToVocabulary(phased, kernelDeploymentVocab)
-		phaseGate, initial, gErr = workload.NewPhaseGate(spec.TracePhases(), phased)
+		phaseGate, initial, gErr = workload.NewPhaseGateWithSessions(spec.TracePhases(), phased, spec.SessionPhases())
 		if gErr != nil {
 			logrus.Fatalf("Failed to build the phased workload: %v", gErr)
 		}
-		maxRequests = int64(len(phased))
+		// The count is the phases' own: a session phase's num_requests counts every round it
+		// plans, a request-only phase's equals the requests it generated.
+		maxRequests = 0
+		for _, ph := range spec.Phases {
+			maxRequests += ph.NumRequests
+		}
+		sessions = phaseSessions
+		for i := range sessions {
+			sessions[i].Horizon = simulationHorizon // BC-19: no follow-up past the run's horizon
+		}
 		requestSource = phasedSource{cluster.NewSliceRequestSource(initial)}
-		logrus.Infof("Phased workload: %d phases, %d of %d requests sent at the start", len(spec.Phases), len(initial), len(phased))
+		logrus.Infof("Phased workload: %d phases, %d of %d requests sent at the start", len(spec.Phases), len(initial), maxRequests)
 	} else {
 		var lazy requestStream
 		var gErr error
@@ -1167,7 +1178,7 @@ func inferenceCommand(cmd *cobra.Command, command string, evaluate func(*inferen
 			workload.FoldAllToVocabulary(followUps, kernelDeploymentVocab)
 			followUpRequests = append(followUpRequests, followUps...)
 			noteThink(followUps, clock)
-			return followUps
+			return phasedFollowUps(phaseGate, req, followUps, clock)
 		}
 		// Route pre-instance drops (gateway client-deadline expiry, admission/routing
 		// rejection, shed/evict) through OnUnserved so a cut-short session is cancelled,
@@ -1179,7 +1190,7 @@ func inferenceCommand(cmd *cobra.Command, command string, evaluate func(*inferen
 			workload.FoldAllToVocabulary(followUps, kernelDeploymentVocab)
 			followUpRequests = append(followUpRequests, followUps...)
 			noteThink(followUps, clock)
-			return followUps
+			return phasedFollowUps(phaseGate, req, followUps, clock)
 		}
 	}
 	cs, csErr := cluster.BuildClusterSimulator(config, requestSource, onRequestDone)
@@ -1791,4 +1802,14 @@ func (s *inferenceSession) ensureGateway() {
 	}
 	s.gw = newGateway(s.router, s.model, s.loraAdapters...)
 	s.cs.SetGateway(s.gw)
+}
+
+// phasedFollowUps is what the cluster sends of the follow-ups a session round's end produced: a
+// phase of closed-loop sessions queues them on its drain gate, which sends what its free slots
+// take (PhaseGate.FollowUps); without a gate they are sent as generated.
+func phasedFollowUps(gate *workload.PhaseGate, req *sim.Request, followUps []*sim.Request, clock int64) []*sim.Request {
+	if gate == nil {
+		return followUps
+	}
+	return gate.FollowUps(req, followUps, clock)
 }

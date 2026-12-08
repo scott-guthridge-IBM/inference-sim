@@ -1,2 +1,3 @@
 # Findings of tools/pyrules/pyrules.py that are not restated rules, one per line, each with
 # its reason after " # ". The list only shrinks: an entry that no longer occurs fails (X15).
+registry/scripts/transfer_part.py: set methods measured,vendor_spec # the A30 transfer's own precondition, not the registry's method sets: it copies only an entry whose source is measured or vendor_spec, so that a transferred value never ranks above its source (an assumed value stays assumed)

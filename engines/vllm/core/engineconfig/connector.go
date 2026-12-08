@@ -51,6 +51,10 @@ type ConnectorOptions struct {
 	// registered in this build stands for (StoreSpec), whose external store the engine reaches; a
 	// spec no plugin stands for is refused by offload-spec-known.
 	SpecModulePath string `yaml:"spec_module_path,omitempty"`
+	// OffloadPromptOnly is the OffloadingConnector's offload_prompt_only: whether only a request's
+	// prompt blocks are offloaded, or its generated blocks too (vllm/v1/kv_offload/base.py:617-623
+	// @4ba787ec). Nil is unstated, vLLM's default true.
+	OffloadPromptOnly *bool `yaml:"offload_prompt_only,omitempty"`
 }
 
 // StoreSpec reports whether an offload's spec (and its connector options' spec_module_path) is

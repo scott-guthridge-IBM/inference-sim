@@ -579,6 +579,7 @@ func (s *clientStreamState) buildSession(startTime int64) ([]*sim.Request, error
 	}
 	for _, req := range reasoningReqs {
 		req.Deadline = computeDeadline(req.ArrivalTime, s.client.Timeout, true)
+		req.Streaming = s.client.Streaming
 		req.SLOTargetUs = derefInt64(s.client.SLOTargetUs)
 	}
 	return reasoningReqs, nil
@@ -985,6 +986,12 @@ func assembleLazySourceFromPreps(
 			prefixTokens = prefixes[p.client.PrefixGroup]
 		}
 		mt := p.client.Reasoning.MultiTurn
+		// The session manager draws only rounds after the first (round 0 is the source's), so a
+		// blueprint's input sampler is the follow-up one.
+		followUpSampler, err := followUpInputSampler(mt, inputSampler)
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("client %q input distribution for blueprint: %w", p.client.ID, err)
+		}
 		for _, sessID := range sessIDs {
 			sessions = append(sessions, SessionBlueprint{
 				SessionID:     sessID,
@@ -994,7 +1001,7 @@ func assembleLazySourceFromPreps(
 				ThinkTimeUs:   mt.ThinkTimeUs,
 				Timeout:       p.client.Timeout,
 				Horizon:       horizon,
-				InputSampler:  inputSampler,
+				InputSampler:  followUpSampler,
 				OutputSampler: outputSampler,
 				Streams:       SessionStreams(specSeed, sessID),
 				Prefix:        prefixTokens,
@@ -1002,6 +1009,7 @@ func assembleLazySourceFromPreps(
 				SLOClass:      p.client.SLOClass,
 				Model:         p.client.Model,
 				Adapter:       p.client.Adapter,
+				Streaming:     p.client.Streaming,
 				SLOTargetUs:   derefInt64(p.client.SLOTargetUs),
 			})
 		}

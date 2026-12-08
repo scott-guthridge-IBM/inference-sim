@@ -534,6 +534,8 @@ func (e exception) wire() string {
 var committedExceptions = []exception{
 	{"a100-80", "SMCount", vocab.FieldPublished, ""},
 	{"a100-sxm", "SMCount", vocab.FieldPublished, ""},
+	{"a30", "MemoryGiB", vocab.FieldMeasured, "NVIDIA A30"},
+	{"a30", "SMCount", vocab.FieldMeasured, "NVIDIA A30"},
 	{"b200", "MemoryGiB", vocab.FieldMeasured, "NVIDIA B200"},
 	{"b200", "SMCount", vocab.FieldPublished, ""},
 	{"b300", "MemoryGiB", vocab.FieldMeasured, "NVIDIA B300 SXM6 AC"},
@@ -628,8 +630,8 @@ func TestCommittedChipsRecordTheirExceptions(t *testing.T) {
 	for _, p := range exceptionProblems(files, committedExceptions) {
 		t.Error(p)
 	}
-	if len(committedExceptions) != 13 {
-		t.Errorf("%d exceptions listed; the committed chips record seven measured memory totals (six driver totals and one nvidia-smi total) and six SM counts", len(committedExceptions))
+	if len(committedExceptions) != 15 {
+		t.Errorf("%d exceptions listed; the committed chips record eight measured memory totals (seven driver totals and one nvidia-smi total) and seven SM counts", len(committedExceptions))
 	}
 }
 
@@ -700,6 +702,7 @@ func TestLosingAnExceptionFailsTheCheck(t *testing.T) {
 // _comment_sm, and changing it here.
 //
 //	a100-80, a100-sxm   108  NVIDIA A100 whitepaper, Figure 6; TensorRT cookbook dump, A100-SXM4-80GB
+//	a30                  56  CUDA driver CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT on two NVIDIA A30s (the datasheet states none)
 //	b200                148  NVIDIA blog on CUDA MPS; TensorRT cookbook dump, NVIDIA B200
 //	b300                148  TensorRT cookbook dump, NVIDIA B300 SXM6 AC
 //	gb200-nvl72         152  Triton CLC tutorial output "Device: NVIDIA GB200, SMs: 152"; FlashInfer benchmark table
@@ -708,7 +711,7 @@ func TestLosingAnExceptionFailsTheCheck(t *testing.T) {
 //	l40s                142  TensorRT cookbook dump, NVIDIA L40S
 //	rtx6000pro-server   188  NVIDIA datasheet, 24,064 CUDA cores and 752 Tensor Cores at 128 and 4 per SM (whitepaper)
 var committedSMCounts = map[string]int{
-	"a100-80": 108, "a100-sxm": 108, "b200": 148, "b300": 148, "gb200-nvl72": 152,
+	"a100-80": 108, "a100-sxm": 108, "a30": 56, "b200": 148, "b300": 148, "gb200-nvl72": 152,
 	"gb300": 152, "h100": 132, "h200": 132, "l40s": 142, "rtx6000pro-server": 188,
 }
 

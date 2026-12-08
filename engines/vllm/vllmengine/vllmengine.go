@@ -322,6 +322,7 @@ func offloadOf(m *kernelmodel.Model, o *deployment.Offload) (*yaml.Node, error) 
 	}
 	bpc := 0
 	specModulePath := ""
+	var promptOnly *bool
 	if opts != nil {
 		bpc = opts.BlocksPerChunk
 		// spec_module_path names the module vLLM imports an out-of-tree spec from; it passes through
@@ -342,10 +343,11 @@ func offloadOf(m *kernelmodel.Model, o *deployment.Offload) (*yaml.Node, error) 
 			}
 			secondary = append(secondary, t)
 		}
+		promptOnly = opts.OffloadPromptOnly
 		*opts = engineconfig.ConnectorOptions{BlocksPerChunk: opts.BlocksPerChunk, SecondaryTiers: opts.SecondaryTiers,
-			SpecModulePath: opts.SpecModulePath}
+			SpecModulePath: opts.SpecModulePath, OffloadPromptOnly: opts.OffloadPromptOnly}
 		if again, _ := engineconfig.DecodeConnectorOptions(o.ConnectorOptions); again != nil && !reflect.DeepEqual(*again, *opts) {
-			return nil, fmt.Errorf("offload.connector_options: only blocks_per_chunk and secondary_tiers are OffloadingConnector "+
+			return nil, fmt.Errorf("offload.connector_options: only blocks_per_chunk, secondary_tiers and offload_prompt_only are OffloadingConnector "+
 				"options (%s)", offloadIssue)
 		}
 	}
@@ -376,6 +378,9 @@ func offloadOf(m *kernelmodel.Model, o *deployment.Offload) (*yaml.Node, error) 
 	}
 	if bpc > 0 {
 		c["block_size"] = bpc * e.BlockSize
+	}
+	if promptOnly != nil {
+		c["offload_prompt_only"] = *promptOnly
 	}
 	if len(secondary) > 0 {
 		c["secondary_tiers"] = secondary

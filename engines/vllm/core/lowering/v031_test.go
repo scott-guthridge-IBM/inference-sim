@@ -111,7 +111,7 @@ func TestPreHopperComesFromTheComputeCapability(t *testing.T) {
 	}
 }
 
-// Every part of the catalog keeps the answers the name lists gave: A100 and L40S are
+// Every part of the catalog keeps the answers the name lists gave: A100, A30 and L40S are
 // pre-Hopper, the rest (whatever parts the catalog gains) are not, and the A100 defaults hold for the two A100 parts alone.
 func TestCatalogPartsKeepTheirGenerationAndBatchDefaults(t *testing.T) {
 	d := data
@@ -128,7 +128,7 @@ func TestCatalogPartsKeepTheirGenerationAndBatchDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", n, err)
 		}
-		wantPre := n == "a100-80" || n == "a100-sxm" || n == "l40s"
+		wantPre := n == "a100-80" || n == "a100-sxm" || n == "a30" || n == "l40s"
 		if pre != wantPre {
 			t.Errorf("%s: preHopper = %v, want %v", n, pre, wantPre)
 		}

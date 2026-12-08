@@ -4,7 +4,8 @@
 # gemm_*_{bf16,fp8,fp8_block,nvfp4} ramps), relane_moe_imbalance.py
 # (moe_routing_imbalance_median), fit_marlin_grouped_ramp.py (gemm_*_w4a16_mxfp4_grouped),
 # fit_deepseek_v41_h200.py (the assumed gemm_*_w8a16_mxfp8 and host_gather_rate_uva), and
-# emit_primitives.py (the descriptor entries and A100's MoE median).
+# emit_primitives.py (the descriptor entries and A100's MoE median), and transfer_part.py
+# (the a30 entries, transferred from a100-80).
 # registry/scripts/rederive.sh lists every writer.
 # Re-run the owner and commit the diff rather than editing values here.
 #
@@ -1852,6 +1853,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/data/gb300/gemm/vllm/0.31.0/gemm_perf.parquet (NVIDIA GB300), 36,482 bfloat16 rows over 74 token counts, kernel torch.nn.functional.linear", role: primary}
       rationale: >
         The fraction of this part's bfloat16 peak a large, well-shaped matmul asymptotically reaches, on vLLM's own linear kernel rather than the generic `torch_flow` path the TRT-LLM sweep measures. Envelope rather than mean: a cost model predicts what a well-shaped GEMM achieves. Least-squares residual 0.0540 over 74 token counts.
+  - gemm_eps_max_bf16:
+      value: 1
+      units: dimensionless
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/data/a100_sxm/gemm/vllm/0.14.0/gemm_perf.parquet (NVIDIA A100-SXM4-80GB), 9,240 bfloat16 rows over 21 token counts, kernel torch.nn.functional.linear", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: gemm_eps_max_bf16 on hardware=a100-80,a100-sxm (measured, 1 dimensionless) moved unchanged to 1. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
   - gemm_m_half_bf16:
       value: 215
       units: tokens
@@ -1862,6 +1876,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/data/gb300/gemm/vllm/0.31.0/gemm_perf.parquet (NVIDIA GB300), 36,482 bfloat16 rows over 74 token counts, kernel torch.nn.functional.linear", role: primary}
       rationale: >
         The token count at which the ramp reaches half its asymptote, so it sets how fast a widening batch approaches peak. Fitted jointly with gemm_eps_max_bf16 on the same envelope; residual 0.0540.
+  - gemm_m_half_bf16:
+      value: 109
+      units: tokens
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The A100's GEMM knee scaled by the parts' peak FLOPs per byte of bandwidth: value x (A30 TFlopsPeak / BwPeakTBs) / (A100-80 TFlopsPeak / BwPeakTBs), rounded to whole tokens; the knee is set by how fast operands reach the tensor cores (cost-model-primitives.yaml, H100 against H200)."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/data/a100_sxm/gemm/vllm/0.14.0/gemm_perf.parquet (NVIDIA A100-SXM4-80GB), 9,240 bfloat16 rows over 21 token counts, kernel torch.nn.functional.linear", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: gemm_m_half_bf16 on hardware=a100-80,a100-sxm (measured, 94 tokens) moved x (165/0.933) / (312/2.039) (TF per TB/s) to 109. The A100's GEMM knee scaled by the parts' peak FLOPs per byte of bandwidth: value x (A30 TFlopsPeak / BwPeakTBs) / (A100-80 TFlopsPeak / BwPeakTBs), rounded to whole tokens; the knee is set by how fast operands reach the tensor cores (cost-model-primitives.yaml, H100 against H200). No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
   - gemm_eps_max_fp8:
       value: 0.806
       units: dimensionless
@@ -2019,6 +2046,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/gb300.yaml", role: primary}
       rationale: >
         The fraction of datasheet HBM bandwidth a real access stream achieves. NVIDIA ships this in its own system descriptor, annotated there as a correction based on observation. Applied to the catalog's BwPeakTBs. vendor_spec rather than measured: NVIDIA observed it, this project did not, and the sweep behind it is not published.
+  - hbm_derate:
+      value: 0.8
+      units: dimensionless
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/a100_sxm.yaml", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: hbm_derate on hardware=a100-80,a100-sxm (vendor_spec, 0.8 dimensionless) moved unchanged to 0.8. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
 
 
   - host_link_bandwidth:
@@ -2031,6 +2071,19 @@ coefficients:
         - {kind: model, cite: "InferenceX CollectiveX swap_blocks (api/v1/collectivex/runs, contract v1; bodies sha256 26cad6ccbdaa), sku gb300, pinned host memory, contiguous, payload >= 64 MiB, 1 MiB blocks", role: primary}
       rationale: >
         The payload rate a GPU<->host copy sustains over this part's host link, as the kernel caps a CPU tier's transfer with it. Median payload rate of vLLM swap_blocks over contiguous points of at least 64 MiB (1 MiB blocks): host-to-device 141,663 bytes/us (n 7), device-to-host 140,127 (n 7); the larger is committed, so the cap never binds below either direction's measured rate. The same rows give the offload_tier_cpu_dram rates (h100), so tier and cap are one fit, not two. Only the large-payload rate transfers to v0.31.0's swap_blocks_batch (one cuMemcpyBatchAsync over the same copy engines); the per-call floor does not. Replaces the descriptor's nominal PCIe rate. Reproduce with scripts/fit_host_link.py.
+  - host_link_bandwidth:
+      value: 32000
+      units: bytes_per_us
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/a100_sxm.yaml", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: host_link_bandwidth on hardware=a100-80,a100-sxm (vendor_spec, 32000 bytes_per_us) moved unchanged to 32000. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
 
 
   - nccl_communicator_bytes_2rank:
@@ -2043,6 +2096,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/gb300.yaml", role: primary}
       rationale: >
         Bytes a rank reserves for NCCL communicator buffers at 2 ranks, from NVIDIA's descriptor. It enters the memory breakdown's CommBuffers term, and it is a real per-rank-count figure rather than the order-of-magnitude constant this model previously carried. It is the WHOLE of a rank's collective-buffer reservation in NVIDIA's composition: engine_workspace_bytes is a separate allowance that adds to it, not part of it (AISimulate sdk/backends/base_backend.py sums nccl_mem and other_mem; cost-model-memory.yaml states the full sum). The descriptor declares 0 at one rank, which is why no 1-rank entry exists, and AISimulate takes the 8-rank figure for any wider group, clamping at min(tp, 8).
+  - nccl_communicator_bytes_2rank:
+      value: 358612992
+      units: bytes_per_rank
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/a100_sxm.yaml", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: nccl_communicator_bytes_2rank on hardware=a100-80,a100-sxm (vendor_spec, 358612992 bytes_per_rank) moved unchanged to 358612992. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
 
   - nccl_communicator_bytes_4rank:
       value: 411041792
@@ -2054,6 +2120,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/gb300.yaml", role: primary}
       rationale: >
         Bytes a rank reserves for NCCL communicator buffers at 4 ranks, from NVIDIA's descriptor. It enters the memory breakdown's CommBuffers term, and it is a real per-rank-count figure rather than the order-of-magnitude constant this model previously carried. It is the WHOLE of a rank's collective-buffer reservation in NVIDIA's composition: engine_workspace_bytes is a separate allowance that adds to it, not part of it (AISimulate sdk/backends/base_backend.py sums nccl_mem and other_mem; cost-model-memory.yaml states the full sum). The descriptor declares 0 at one rank, which is why no 1-rank entry exists, and AISimulate takes the 8-rank figure for any wider group, clamping at min(tp, 8).
+  - nccl_communicator_bytes_4rank:
+      value: 411041792
+      units: bytes_per_rank
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/a100_sxm.yaml", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: nccl_communicator_bytes_4rank on hardware=a100-80,a100-sxm (vendor_spec, 411041792 bytes_per_rank) moved unchanged to 411041792. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
 
   - nccl_communicator_bytes_8rank:
       value: 411041792
@@ -2065,6 +2144,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/gb300.yaml", role: primary}
       rationale: >
         Bytes a rank reserves for NCCL communicator buffers at 8 ranks, from NVIDIA's descriptor. It enters the memory breakdown's CommBuffers term, and it is a real per-rank-count figure rather than the order-of-magnitude constant this model previously carried. It is the WHOLE of a rank's collective-buffer reservation in NVIDIA's composition: engine_workspace_bytes is a separate allowance that adds to it, not part of it (AISimulate sdk/backends/base_backend.py sums nccl_mem and other_mem; cost-model-memory.yaml states the full sum). The descriptor declares 0 at one rank, which is why no 1-rank entry exists, and AISimulate takes the 8-rank figure for any wider group, clamping at min(tp, 8).
+  - nccl_communicator_bytes_8rank:
+      value: 411041792
+      units: bytes_per_rank
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/a100_sxm.yaml", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: nccl_communicator_bytes_8rank on hardware=a100-80,a100-sxm (vendor_spec, 411041792 bytes_per_rank) moved unchanged to 411041792. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
 
   - engine_workspace_bytes:
       value: 3758096384
@@ -2076,6 +2168,19 @@ coefficients:
         - {kind: model, cite: "NVIDIA AISimulate systems/gb300.yaml", role: primary}
       rationale: >
         3.8 GB of non-weight, non-KV occupancy NVIDIA's descriptor reserves, which AISimulate's memory model labels as CUDA context, cuBLAS and the like ("cuda, cublas, etc.", sdk/backends/base_backend.py) and the descriptor annotates as a safety reserve that also covers part of the inaccuracy of the rest of its memory calculation. It does NOT include CUDA-graph capture: AISimulate annotates other_mem as excluding the graph reservation (support/config_profile.py) and takes that reservation as a separate argument (capacity.py, cuda_graph_reserved_bytes), so cudagraph_capture_bytes_<mode> in cost-model-memory.yaml adds to this rather than sitting inside it. Nor is it part of the collective reservation: NVIDIA's composition sums it with nccl_communicator_bytes_<N>rank. It is a lumped allowance rather than a decomposition, so a memory breakdown reports it as one term and does not claim to split it.
+  - engine_workspace_bytes:
+      value: 3758096384
+      units: bytes_per_rank
+      method: transferred
+      fitted: false
+      scope: {hardware: [a30]}
+      transferred_from: "hardware=a100-80,a100-sxm"
+      transfer_rule: "The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share."
+      sources:
+        - {kind: model, cite: "NVIDIA AISimulate systems/a100_sxm.yaml", role: supporting}
+        - {kind: datasheet, cite: "NVIDIA A30 Tensor Core GPU datasheet, MAR22 (https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/products/a30-gpu/pdf/a30-datasheet.pdf): 165 TF dense BF16, 933 GB/s HBM2, PCIe Gen4 64 GB/s; catalog/hardware/a30.yaml", role: primary}
+      rationale: >
+        TRANSFERRED FROM THE A100, NOT MEASURED ON AN A30: engine_workspace_bytes on hardware=a100-80,a100-sxm (vendor_spec, 3758096384 bytes_per_rank) moved unchanged to 3758096384. The value of the same coefficient on the A100 (GA100), used unchanged on the A30 (GA100, 56 of the die's 128 SMs, 933 GB/s HBM2, PCIe): same die, compute capability 8.0 and compiled kernels, and the number is a property of the kernel or runtime that the SM cut and the memory system do not change -- a dimensionless efficiency applied to the A30's own catalog peaks, a per-launch floor, a runtime allowance, or the PCIe Gen4 x16 host link both parts share. No sweep in this registry measures an A30. VALIDITY: the A30 only. TO REPLACE IT: an A30 sweep of this family fitted by its per-part writer, written as measured. Reproduce with scripts/transfer_part.py.
   - mhc_floor_pre:
       value: 8.9
       units: us_per_transfer
