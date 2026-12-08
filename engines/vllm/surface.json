@@ -1047,7 +1047,7 @@
    "status": "refused",
    "issue": "https://github.com/inference-sim/inference-sim/issues/2623",
    "refusal": "code_not_visible",
-   "why": "vLLM loads code from outside the release here; the engine refuses it at start-up by the setting that names it"
+   "why": "vLLM loads code from outside the release here; the engine refuses it at start-up by the setting that names it, unless an external KV store plugin registered in this build stands for spec_name and spec_module_path (contracts/engine/kvstore BySpec), whose store the engine reaches in its place (core/vllm/kvstore.go)"
   },
   {
    "id": "path_loader:kv_connector_extra_config.secondary_tiers[].module_path",

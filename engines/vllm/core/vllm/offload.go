@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/inference-sim/inference-sim/substrate/contracts/engine"
+	"github.com/inference-sim/inference-sim/substrate/contracts/engine/kvstore"
 	"github.com/inference-sim/inference-sim/substrate/contracts/engine/plan"
 	"github.com/inference-sim/inference-sim/substrate/contracts/units"
 
@@ -154,6 +155,14 @@ type offload struct {
 	lastFlush []int
 	// tiers are TieringOffloadingSpec's secondary tiers (offloadtiers.go); nil with none.
 	tiers *tierSet
+	// store is the external store's adapter when the spec is one a plugin stands for (kvstore.go),
+	// nil otherwise. owned are the transfers begun at the store as jobs, void the IDs a store was
+	// begun under whose keys it declined, so no transfer reports them, and failed the requests
+	// whose load the store failed, which the next applied output reports.
+	store  *storeAdapter
+	owned  map[engine.TransferID]bool
+	void   map[engine.TransferID]bool
+	failed map[string]bool
 }
 
 // buildOffload installs the OffloadingConnector on the scheduler, refusing what it does not
@@ -186,7 +195,8 @@ func buildOffload(s *sched.Scheduler, c *offloadConfig, spec sched.Spec, method 
 				"its CPU primary tier here (vllm/v1/kv_offload/tiering/factory.py:146-174@4ba787ec; %s)", i, typ, issueSim+"2621")
 		}
 	}
-	if err := offloading.Check(offloading.Options{SpecName: c.Spec, EvictionPolicy: c.EvictionPolicy}); err != nil {
+	reg, isStore := storeSpec(c.Spec, c.SpecModulePath)
+	if err := offloading.Check(offloading.Options{SpecName: c.Spec, EvictionPolicy: c.EvictionPolicy, Store: isStore}); err != nil {
 		return nil, fmt.Errorf("vllm: %w", err)
 	}
 	bs := s.BlockSize()
@@ -278,14 +288,30 @@ func buildOffload(s *sched.Scheduler, c *offloadConfig, spec sched.Spec, method 
 			retention = s.RetentionInterval()
 		}
 	}
+	manager := tiers.manager()
+	var store *storeAdapter
+	if isStore {
+		// The spec's OffloadingManager is the store's adapter (kvstore.go). A key is a chunk of bpc GPU
+		// blocks of one offloaded group; its bytes on a rank are the blocks' as the CPU tier counts them.
+		store = newStoreAdapter(reg, s, kvstore.KVLayout{KeyBytes: c.BytesPerBlock * int64(bpc), BlocksPerKey: bpc,
+			TokensPerBlock: bs, Ranks: world}, kvGroups)
+		if err := store.layout.Validate(); err != nil {
+			return nil, fmt.Errorf("vllm: kv_offload spec %s: %w", c.Spec, err)
+		}
+		manager = func(*offloading.CPUPrimary) (offloading.Manager, error) { return store, nil }
+	}
 	conn, err := offloading.New(offloading.Config{RetentionInterval: retention, Groups: groups, KVGroups: kvGroups, BlocksPerChunk: bpc, TokensPerHash: s.KV.HashBlockSize(),
 		NumChunks: chunks, OffloadPromptOnly: promptOnly, PrefixCaching: prefixCaching, Workers: world, EagleGroups: eagle,
-		Manager: tiers.manager()})
+		Manager: manager})
 	if err != nil {
 		return nil, fmt.Errorf("vllm: %w", err)
 	}
 	o := &offload{conn: conn, kvGroups: kvGroups, numGroups: s.KV.NumGroups(), blockSize: bs, at: at, next: new(engine.TransferID), early: map[engine.TransferID]bool{}, jobs: map[engine.TransferID]int{}, ids: map[int]engine.TransferID{},
-		groups: map[engine.TransferID][]int{}, flushed: map[int][]int{}, recv: map[string]bool{}, loadReq: map[int]string{}, tiers: tiers}
+		groups: map[engine.TransferID][]int{}, flushed: map[int][]int{}, recv: map[string]bool{}, loadReq: map[int]string{}, tiers: tiers,
+		store: store, owned: map[engine.TransferID]bool{}, void: map[engine.TransferID]bool{}, failed: map[string]bool{}}
+	if store != nil {
+		store.o = o
+	}
 	// kv_both: the CPU tier is both stored to and loaded from.
 	if err := install(conn, sched.ConnectorConfig{Consumer: true, Producer: true}); err != nil {
 		return nil, fmt.Errorf("vllm: %w", err)
@@ -308,7 +334,18 @@ func (o *offload) started(batch int, cb any) []engine.Transfer {
 	}
 	var out []engine.Transfer
 	add := func(j offloading.Job, kind engine.TransferKind) {
-		id := o.newID()
+		var id engine.TransferID
+		tier := "cpu"
+		if o.store != nil {
+			// The job is the store's (kvstore.go): a store was begun under its ID when it was
+			// prepared, a load is begun now.
+			id, tier = o.store.storeTransfer(j, kind == engine.TransferStore), o.store.reg.Name
+			if kind == engine.TransferStore {
+				o.owned[id] = true
+			}
+		} else {
+			id = o.newID()
+		}
 		o.jobs[id], o.ids[j.ID] = j.ID, id
 		sizes := make([]int, o.numGroups)
 		for i, n := range j.GroupSizes {
@@ -328,7 +365,7 @@ func (o *offload) started(batch int, cb any) []engine.Transfer {
 		if kind == engine.TransferLoad {
 			move.Kind = plan.TransferFromTier
 		}
-		out = append(out, engine.Transfer{ID: id, Request: j.Req, Kind: kind, Tier: "cpu",
+		out = append(out, engine.Transfer{ID: id, Request: j.Req, Kind: kind, Tier: tier,
 			Tokens: widest * o.blockSize, Blocks: len(j.GPU), Move: move})
 	}
 	for _, j := range m.Loads {
@@ -371,12 +408,30 @@ func (o *offload) done(id engine.TransferID, ok bool) error {
 		delete(o.early, id)
 		return nil
 	}
+	if o.void[id] {
+		delete(o.void, id)
+		return nil
+	}
 	if tier, err := o.tierDone(id, ok); tier {
 		return err
 	}
 	j, known := o.jobs[id]
 	if !known {
 		return engine.ErrUnknownTransfer
+	}
+	if o.owned[id] {
+		// A store's job ends as the store says (kvstore.go). A failed load is reported as a failed
+		// receive beside the completed one, as for a pull (pd.done), and the scheduler's
+		// kv_load_failure_policy decides what follows; a failed store leaves the keys the store
+		// did not take unstored, which only the store knows. vLLM v0.33.0's offloading worker
+		// asserts every job succeeds (offloading/worker.py:298-301@4ba787ec), so a failure here
+		// has no upstream behaviour to follow.
+		delete(o.owned, id)
+		if r, isLoad := o.loadReq[j]; isLoad && !ok {
+			o.failed[r] = true
+		}
+		o.complete(j)
+		return nil
 	}
 	if !ok {
 		return fmt.Errorf("vllm: offload transfer %d failed, which vLLM's offloading worker does not support "+
@@ -401,14 +456,16 @@ func (o *offload) complete(j int) {
 
 // take is the outcome the workers report with batch's applied output, once: the jobs completed
 // since the last, and the jobs batch's own metadata flushed, each by every worker, in job order, and the requests whose
-// load completed, by request ID (the transport's order, oracle/mocks.json).
-func (o *offload) take(batch int) (jobs []offloading.Completion, recv []string) {
+// load completed, by request ID (the transport's order, oracle/mocks.json), with those of them whose load an external
+// store failed (kvstore.go).
+func (o *offload) take(batch int) (jobs []offloading.Completion, recv, failed []string) {
 	if o == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	for _, j := range o.flushed[batch] {
 		if id, inFlight := o.ids[j]; inFlight {
 			o.early[id] = true
+			delete(o.owned, id)
 			o.complete(j)
 		}
 	}
@@ -422,8 +479,12 @@ func (o *offload) take(batch int) (jobs []offloading.Completion, recv []string) 
 		recv = append(recv, r)
 	}
 	sort.Strings(recv)
-	o.completed, o.recv = nil, map[string]bool{}
-	return jobs, recv
+	for r := range o.failed {
+		failed = append(failed, r)
+	}
+	sort.Strings(failed)
+	o.completed, o.recv, o.failed = nil, map[string]bool{}, map[string]bool{}
+	return jobs, recv, failed
 }
 
 // offloadTiers are the KV tiers below GPU memory a pool's offload makes: the CPU tier, the catalog's
@@ -432,6 +493,11 @@ func (o *offload) take(batch int) (jobs []offloading.Completion, recv []string) 
 func offloadTiers(c *offloadConfig) []plan.KVTier {
 	if c == nil {
 		return nil
+	}
+	if _, store := storeSpec(c.Spec, c.SpecModulePath); store {
+		// An external store's memory tier: host memory one store holds for the node, sized as the
+		// deployment's tier (kvstore.go). Its other media are internal to it and not in the plan.
+		return []plan.KVTier{{Device: placement.CPUDRAM, Bytes: units.Rank(units.Bytes(c.CPUBytes)), Shared: true}}
 	}
 	cpu := plan.KVTier{Device: placement.CPUDRAM, Bytes: units.Rank(units.Bytes(c.CPUBytes / int64(max(c.Workers, 1))))}
 	return append([]plan.KVTier{cpu}, secondaryPlanTiers(c)...)

@@ -162,6 +162,12 @@ type Engine struct {
 	// kv_load_failure_policy "fail": update_from_output finishes it as an error,
 	// scheduler.py:2306-2325@5df63a72), not yet reported: the next Batch's Finished reports them.
 	emptyFinished []sched.Finished
+	// schedCost is, by batch ID, the scheduler time an external store's calls added to the batch
+	// (chargeStore); a batch with none has no entry.
+	schedCost map[engine.BatchID]engine.Duration
+	// heldUntil is when the scheduler returns from the external store's calls of a schedule that
+	// ran nothing (holdStore); 0 when it is not held.
+	heldUntil engine.Time
 }
 
 // reqState is what the engine keeps of a request beside the scheduler's own record.
@@ -360,6 +366,7 @@ func (e *Engine) Add(r engine.Request, now engine.Time) error {
 	if _, dup := e.reqs[r.ID]; dup {
 		return fmt.Errorf("vllm: request %s added twice", r.ID)
 	}
+	e.off.storeTick(now)
 	maxLen := e.maxModelLen()
 	// The input processor refuses an empty prompt, and one that leaves no room for an output
 	// token (vllm/v1/engine/input_processor.py:579-616@0fda86a3).
@@ -471,6 +478,14 @@ func (e *Engine) maxModelLen() int {
 // Schedule returns an empty batch, scheduling nothing, while a step is blocked: the simulator's
 // next Complete ends that step, and its following Schedule call is the loop's next step.
 func (e *Engine) Schedule(now engine.Time) (engine.Batch, error) {
+	if err := e.needsStore(); err != nil {
+		return engine.Batch{}, err
+	}
+	if now < e.heldUntil {
+		// The scheduler is still in the store calls of an earlier schedule that ran nothing
+		// (holdStore): nothing is scheduled, and no connector is asked, before they return.
+		return engine.Batch{}, nil
+	}
 	e.off.tick(now)
 	if p := e.off.peer(); p != nil {
 		// The p2p tier's poll thread runs a round when its interval has passed (offloadtiers_p2p.go).
@@ -479,6 +494,9 @@ func (e *Engine) Schedule(now engine.Time) (engine.Batch, error) {
 		p.round()
 	}
 	b, err := e.schedule(now)
+	if err == nil && b.ID == 0 {
+		e.holdStore(now)
+	}
 	if err == nil {
 		// A WRITE a round started is reported by the first schedule after it, whatever that
 		// schedule ran; a transfer already reported is not reported again.
@@ -538,6 +556,7 @@ func (e *Engine) scheduleQueued(now engine.Time) (engine.Batch, error) {
 			e.nextID++
 			b.ID = e.nextID
 			e.pending = append(e.pending, pendingBatch{id: b.ID, b: cb})
+			e.chargeStore(b.ID)
 		} else {
 			// It holds a queue slot (vLLM queues its future), but it is not in flight through the
 			// contract: there is nothing to price.
@@ -599,6 +618,7 @@ func (e *Engine) admit(cb core.Batch, now engine.Time) (engine.Batch, error) {
 	e.nextID++
 	b.ID = e.nextID
 	e.pending = append(e.pending, pendingBatch{id: b.ID, b: cb})
+	e.chargeStore(b.ID)
 	return b, nil
 }
 
@@ -731,7 +751,12 @@ func (e *Engine) noteVerified(id int, b engine.Batch) error {
 }
 
 // StepTime implements engine.Engine.
-func (e *Engine) StepTime(b engine.Batch) engine.Duration { return max(e.pricer.StepTime(b), 1) }
+//
+// A batch whose scheduling waited on an external store (the SchedulerCost of its Lookup and
+// BeginStore calls, kvstore.go) takes that much longer, as scheduler time before its forward pass.
+func (e *Engine) StepTime(b engine.Batch) engine.Duration {
+	return max(e.pricer.StepTime(b), 1) + e.schedCost[b.ID]
+}
 
 // PricedByShape implements engine.ShapePriced: the kernel prices a step from the requests' shapes alone.
 func (e *Engine) PricedByShape() bool { return true }
@@ -748,15 +773,19 @@ type StagePricer interface {
 // max_concurrent_batches batches in flight so each stage works on one (vllm/config/vllm.py:
 // 577-588, vllm/v1/engine/core.py:708-820@4ba787ec), which a simulator honours by timing each
 // batch through the stages. A pricer that does not split gives one stage, the whole step.
+//
+// A store's scheduler cost (StepTime) is the first stage's: the scheduler waits on it before the
+// batch enters the pipeline.
 func (e *Engine) StageTimes(b engine.Batch) []engine.Duration {
-	total := e.StepTime(b)
+	cost := e.schedCost[b.ID]
+	total := e.StepTime(b) - cost
 	p, ok := e.pricer.(StagePricer)
 	if !ok || e.pp <= 1 {
-		return []engine.Duration{total}
+		return []engine.Duration{total + cost}
 	}
 	st := p.StageTimes(b)
 	if len(st) != e.pp {
-		return []engine.Duration{total}
+		return []engine.Duration{total + cost}
 	}
 	var sum engine.Duration
 	for i := range st {
@@ -764,6 +793,7 @@ func (e *Engine) StageTimes(b engine.Batch) []engine.Duration {
 		sum += st[i]
 	}
 	st[len(st)-1] = max(st[len(st)-1]+total-sum, 1)
+	st[0] += cost
 	return st
 }
 
@@ -864,6 +894,7 @@ func (e *Engine) complete(id engine.BatchID, outcome engine.Outcome, end engine.
 	}
 	pb := e.pending[0]
 	e.pending = e.pending[1:]
+	delete(e.schedCost, id)
 	res, fins := e.apply(pb.b, outcome, end, func() []sched.Finished {
 		if e.core.QueueSize > 1 {
 			// The step that blocked on this batch, or a later one, takes it off the queue
@@ -1027,6 +1058,12 @@ func (e *Engine) apply(b core.Batch, outcome engine.Outcome, end engine.Time, ta
 	// @4ba787ec). The contract carries KV events only in a Result, so they ride the next one, in
 	// order, published that much later.
 	res.KVEvents = kvEvents(e.indexable(e.s.TakeKVEvents()))
+	if e.off != nil && e.off.store != nil {
+		// An external store's events since the last result, on its tier (kvstore.go), after the
+		// device cache's, as the connector's take_events follows the KV cache manager's
+		// (vllm/v1/core/sched/scheduler.py:2622-2637@4ba787ec).
+		res.KVEvents = append(res.KVEvents, e.off.store.kvEvents()...)
+	}
 	res.Handoffs = e.pd.handoffs(e.s, fins)
 	e.finishStep(pb.b, emitted, drafts, fins, end)
 	// A request that finished here has had its final step consumed: its result and its metrics
@@ -1107,6 +1144,7 @@ func (e *Engine) Finish(id string, _ engine.FinishReason, now engine.Time) error
 		return nil
 	}
 	st.finished = true
+	e.off.storeTick(now)
 	e.s.Abort([]string{id})
 	e.pd.aborted(id)
 	if e.inFlight(id) {
@@ -1137,6 +1175,11 @@ func (e *Engine) inFlight(id string) bool {
 // only running request preempted itself, which skips the WAITING phase
 // (vllm/v1/core/sched/scheduler.py:1041@0fda86a3) that the next schedule then runs.
 func (e *Engine) NextWake(now engine.Time) (engine.Time, bool) {
+	if e.heldUntil > now {
+		// The scheduler is held in an external store's calls until then (holdStore); every other
+		// wake is due no earlier, and the hold's end is the earliest of them.
+		return e.heldUntil, true
+	}
 	at, ok := engine.Time(0), false
 	if e.idleWake > now && len(e.pending) == 0 {
 		at, ok = e.idleWake, true
@@ -1192,7 +1235,12 @@ func (e *Engine) KVCacheCapacity() kv.Capacity { return e.kvCapacity }
 // EnableKVEvents turns on the engine's KV cache events (kv_events_config.enable_kv_cache_events),
 // which a simulator calls when a router indexes them: each completed batch then reports its
 // prefix-cache changes in Result.KVEvents.
-func (e *Engine) EnableKVEvents() { e.s.EnableKVEvents() }
+func (e *Engine) EnableKVEvents() {
+	e.s.EnableKVEvents()
+	if e.off != nil && e.off.store != nil {
+		e.off.store.events = true
+	}
+}
 
 // KVEventsCarryIdentity reports that the engine's stored blocks name the adapter and the extra
 // keys that keyed their hashes (engine.KVEvent LoRAName, LoRAID and ExtraKeys), so a router

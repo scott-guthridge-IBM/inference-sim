@@ -527,8 +527,15 @@ func KVOffloadBlockFromDeployment(o *deployment.Offload) (*KVOffloadBlock, error
 		return nil, fmt.Errorf("offload.connector %q is not simulated: BLIS models vLLM's "+
 			"OffloadingConnector, so state it (or leave the field out)", o.Connector)
 	}
+	// A spec an external store plugin stands for (kvstore.Register) is built by the v0.33.0 engine
+	// itself (core/vllm kvstore.go), as the p2p tier below is; to this resolution it is the CPU tier
+	// its deployment states, and the spec_module_path that selects it is not a compatibility-engine
+	// option.
+	store := engineconfig.StoreSpec(o)
 	if c, err := engineconfig.DecodeConnectorOptions(o.ConnectorOptions); err != nil {
 		return nil, fmt.Errorf("offload.connector_options: %w", err)
+	} else if c != nil && store && len(c.SecondaryTiers) == 0 && onlySpecModulePath(c) {
+		// the store's selector alone
 	} else if c != nil && (len(c.SecondaryTiers) == 0 || len(statedConnectorOptions(c)) > 0) {
 		// A block stating only secondary_tiers names vLLM's p2p tier (engineconfig.ConnectorOptions
 		// accepts no other), which the v0.33.0 engine builds itself (core/vllm offloadtiers_p2p.go);
@@ -546,7 +553,7 @@ func KVOffloadBlockFromDeployment(o *deployment.Offload) (*KVOffloadBlock, error
 	if o.Connector == SimpleConnector {
 		return simpleOffloadBlock(o)
 	}
-	if !offloadSpecs[o.Spec] {
+	if !offloadSpecs[o.Spec] && !store {
 		return nil, fmt.Errorf("offload.spec %q is not simulated: BLIS models the OffloadingConnector's "+
 			"CPUOffloadingSpec and TieringOffloadingSpec", o.Spec)
 	}
@@ -585,6 +592,12 @@ func KVOffloadBlockFromDeployment(o *deployment.Offload) (*KVOffloadBlock, error
 
 // statedConnectorOptions are the connector options c states, by their scenario field names, in
 // declaration order, other than secondary_tiers (KVOffloadBlockFromDeployment).
+// onlySpecModulePath reports whether the only connector option a block states is spec_module_path.
+func onlySpecModulePath(c *engineconfig.ConnectorOptions) bool {
+	s := statedConnectorOptions(c)
+	return len(s) == 1 && s[0] == "spec_module_path"
+}
+
 func statedConnectorOptions(c *engineconfig.ConnectorOptions) []string {
 	var out []string
 	add := func(stated bool, name string) {
@@ -599,6 +612,7 @@ func statedConnectorOptions(c *engineconfig.ConnectorOptions) []string {
 	add(c.LazyOffload != nil, "lazy_offload")
 	add(c.BlocksPerChunk != 0, "blocks_per_chunk")
 	add(c.KVLoadFailurePolicy != "", "kv_load_failure_policy")
+	add(c.SpecModulePath != "", "spec_module_path")
 	return out
 }
 

@@ -446,6 +446,11 @@ type Options struct {
 	// Manager is whether the caller supplies Config.Manager, the TieringOffloadingManager that
 	// builds the secondary tiers; the caller builds or refuses each by its type.
 	Manager bool
+	// Store is whether SpecName is an out-of-tree spec a plugin registered in this build stands for
+	// (contracts/engine/kvstore): its OffloadingManager is the external store, which the caller
+	// supplies through Config.Manager, and the CPU tier's own options (eviction_policy) are the
+	// store's, not this package's.
+	Store bool
 	// EvictionPolicy is eviction_policy (cpu/spec.py:131, default lru).
 	EvictionPolicy string
 	// StoreThreshold is store_threshold (cpu/spec.py:139, default 0).
@@ -461,7 +466,7 @@ type Options struct {
 // 912-921@5df63a72), which is what this package models.
 func Check(o Options) error {
 	switch {
-	case o.SpecName != "" && o.SpecName != "CPUOffloadingSpec" && o.SpecName != "TieringOffloadingSpec":
+	case o.SpecName != "" && o.SpecName != "CPUOffloadingSpec" && o.SpecName != "TieringOffloadingSpec" && !o.Store:
 		return fmt.Errorf("offloading: spec_name %q is not modelled; CPUOffloadingSpec and TieringOffloadingSpec are (%s)", o.SpecName, Issue)
 	case o.SecondaryTiers > 0 && !o.Manager:
 		// The secondary tiers' lookups, stores and promotions (tiering/manager.py@4ba787ec) run in
@@ -470,7 +475,7 @@ func Check(o Options) error {
 		// (https://github.com/inference-sim/inference-sim/issues/2621).
 		return fmt.Errorf("offloading: TieringOffloadingSpec with %d secondary tier(s) is not modelled, only its CPU "+
 			"primary tier (https://github.com/inference-sim/inference-sim/issues/2621)", o.SecondaryTiers)
-	case o.EvictionPolicy != "" && o.EvictionPolicy != "lru":
+	case o.EvictionPolicy != "" && o.EvictionPolicy != "lru" && !o.Store:
 		// ARC (cpu/policies/arc.py:16) is https://github.com/inference-sim/inference-sim/issues/2481.
 		return fmt.Errorf("offloading: eviction_policy %q is not modelled, only lru "+
 			"(https://github.com/inference-sim/inference-sim/issues/2481)", o.EvictionPolicy)

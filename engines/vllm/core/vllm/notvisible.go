@@ -19,7 +19,8 @@ import (
 //   - kv_connector_module_path: the connector class is imported from it, ahead of the registry
 //     (vllm/distributed/kv_transfer/kv_connector/factory.py:103-124@5df63a72);
 //   - spec_module_path: the offloading spec, when spec_name is not registered
-//     (vllm/v1/kv_offload/factory.py:30-51@5df63a72);
+//     (vllm/v1/kv_offload/factory.py:30-51@5df63a72), unless a plugin registered in this build
+//     stands for the spec (kvstore.BySpec), whose store the engine reaches instead (kvstore.go);
 //   - secondary_tiers[].module_path: a secondary tier, when its type is not registered
 //     (vllm/v1/kv_offload/tiering/factory.py:100-144@5df63a72);
 //   - cache_policy_module_path: the CPU tier's eviction policy, when eviction_policy is not
@@ -209,6 +210,12 @@ type offloadKeys struct {
 // that vLLM would load from outside the release.
 func offloadNotVisible(at string, k offloadKeys) error {
 	spec := defaultOr(k.spec, "CPUOffloadingSpec")
+	if _, ok := storeSpec(spec, k.specModulePath); ok {
+		// A spec a plugin registered in this build stands for (contracts/engine/kvstore): vLLM would
+		// import it from spec_module_path, and the engine reaches the plugin's store in its place
+		// (kvstore.go). What the spec reads of the rest of the extra config is the plugin's.
+		return nil
+	}
 	if !slices.Contains(registeredSpecs, spec) {
 		loads := release + " registers no such spec, so only one a plugin registered could run"
 		if k.specModulePath != "" {

@@ -93,6 +93,7 @@ func (ts *tierSet) clock() float64 { return float64(ts.now) / 1e6 }
 
 // tick sets the virtual time to the instant of the engine call that follows.
 func (o *offload) tick(now engine.Time) {
+	o.storeTick(now)
 	if o != nil && o.tiers != nil {
 		o.tiers.now = max(o.tiers.now, now)
 	}

@@ -13,6 +13,13 @@ import (
 // cluster that states hostGiB of host memory per node (0 states none).
 func hostBudgetScenario(t *testing.T, tierGiB, hostGiB int) (name string, r Repos) {
 	t.Helper()
+	return hostBudgetScenarioWith(t, tierGiB, hostGiB, "")
+}
+
+// hostBudgetScenarioWith is hostBudgetScenario with stores, the deployment's kv_stores block
+// ("" for none).
+func hostBudgetScenarioWith(t *testing.T, tierGiB, hostGiB int, stores string) (name string, r Repos) {
+	t.Helper()
 	host := ""
 	if hostGiB > 0 {
 		host = fmt.Sprintf("  host_memory_gib: %d\n", hostGiB)
@@ -45,7 +52,7 @@ offload:
   connector: OffloadingConnector
   tiers:
     - {tier: cpu_dram, bytes: %d}
-`, host, int64(tierGiB)<<30)
+%s`, host, int64(tierGiB)<<30, stores)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "hostbudget.yaml"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
@@ -118,5 +125,31 @@ func TestHostBudgetMultipliesTheTierByTheEnginesOnTheNode(t *testing.T) {
 	wide := hostBudgetOf(clusterWithHost(1000), nil, par(16, 1, 1), tiers, 8, 0, 1)
 	if got := wide.TierGiB; got < 49.9 || got > 50.1 {
 		t.Errorf("one TP16 engine over two 8-GPU nodes keeps %.1f GiB of tier on each, want 50", got)
+	}
+}
+
+// A pool whose cpu_dram tier is an external store's leaves the tier to the store's own report
+// (SUB-14, the RFC's BC-H4-6): the pool's check counts only the tables, and the figure the run
+// checks per node still carries the tier the engine plans, for a node no store serves.
+func TestAStoreOwnedCPUTierIsLeftToTheNodesCheck(t *testing.T) {
+	stores := "kv_stores: [{plugin: some-store}]\n"
+	name, r := hostBudgetScenarioWith(t, 2048, 2048, stores)
+	m, err := Open(name, r)
+	if err != nil {
+		t.Fatalf("a store-owned 2 TiB tier on a 2 TiB node was refused by the pool's check: %v", err)
+	}
+	f, ok := m.HostFigure()
+	if !ok || f.NodeGiB != 2048 || f.TierGiB != 2048 || f.TablesGiB < 180 || f.TablesGiB > 200 {
+		t.Errorf("host figure %+v (stated %v), want the 2048 GiB node, the 2048 GiB tier and ~189 GiB of tables", f, ok)
+	}
+	// The tables alone still must fit.
+	if _, err := Open(hostBudgetScenarioWith(t, 2048, 100, stores)); err == nil || !strings.Contains(err.Error(), "Engram tables") {
+		t.Errorf("tables over a 100 GiB node opened, or the refusal does not name them: %v", err)
+	}
+	// No stated memory: no figure.
+	if m, err := Open(hostBudgetScenarioWith(t, 2048, 0, stores)); err != nil {
+		t.Fatal(err)
+	} else if _, ok := m.HostFigure(); ok {
+		t.Error("a host figure where no source states the node's memory")
 	}
 }

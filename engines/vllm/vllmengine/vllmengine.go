@@ -321,8 +321,13 @@ func offloadOf(m *kernelmodel.Model, o *deployment.Offload) (*yaml.Node, error) 
 		return nil, fmt.Errorf("offload.connector_options: %w", err)
 	}
 	bpc := 0
+	specModulePath := ""
 	if opts != nil {
 		bpc = opts.BlocksPerChunk
+		// spec_module_path names the module vLLM imports an out-of-tree spec from; it passes through
+		// to the engine block, which reaches the store of a plugin that stands for the spec and refuses
+		// any other as code_not_visible (core/vllm kvstore.go, notvisible.go).
+		specModulePath = opts.SpecModulePath
 		// A p2p tier sits on no device, so it is stated in the connector's own options, as vLLM states it
 		// (kv_connector_extra_config.secondary_tiers), and passed through unchanged; the engine builds it
 		// (core/vllm offloadtiers_p2p.go) and refuses what it cannot run.
@@ -337,7 +342,8 @@ func offloadOf(m *kernelmodel.Model, o *deployment.Offload) (*yaml.Node, error) 
 			}
 			secondary = append(secondary, t)
 		}
-		*opts = engineconfig.ConnectorOptions{BlocksPerChunk: opts.BlocksPerChunk, SecondaryTiers: opts.SecondaryTiers}
+		*opts = engineconfig.ConnectorOptions{BlocksPerChunk: opts.BlocksPerChunk, SecondaryTiers: opts.SecondaryTiers,
+			SpecModulePath: opts.SpecModulePath}
 		if again, _ := engineconfig.DecodeConnectorOptions(o.ConnectorOptions); again != nil && !reflect.DeepEqual(*again, *opts) {
 			return nil, fmt.Errorf("offload.connector_options: only blocks_per_chunk and secondary_tiers are OffloadingConnector "+
 				"options (%s)", offloadIssue)
@@ -361,6 +367,9 @@ func offloadOf(m *kernelmodel.Model, o *deployment.Offload) (*yaml.Node, error) 
 	}
 	if o.Spec != "" {
 		c["spec"] = o.Spec
+	}
+	if specModulePath != "" {
+		c["spec_module_path"] = specModulePath
 	}
 	if o.EvictionPolicy != "" {
 		c["eviction_policy"] = o.EvictionPolicy

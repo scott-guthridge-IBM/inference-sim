@@ -164,6 +164,8 @@ func withEngineRules(r Repos) Repos {
 type Model struct {
 	k  kernel.Kernel
 	id identity
+	// host is one node's host memory figure (HostFigure), nil where the node's is not stated.
+	host *hostBudget
 	// engine is the pool's engine block as this package decodes it, once at open: the kernel
 	// prices the settings converted from it (Inputs.Engine), and the simulator's settings and
 	// sizing read the rest (Engine).
@@ -499,7 +501,8 @@ func fromDecoded(in latencykernel.Inputs, engine engineconfig.Engine, data *load
 	if err != nil {
 		return nil, err
 	}
-	if err := checkHostBudget(in, k, pk.GPUsPerNode); err != nil {
+	host, err := checkHostBudget(in, k, pk.GPUsPerNode)
+	if err != nil {
 		return nil, err
 	}
 	if data != nil {
@@ -510,6 +513,7 @@ func fromDecoded(in latencykernel.Inputs, engine engineconfig.Engine, data *load
 		return nil, err
 	}
 	m.lowered = *low
+	m.host = host
 	// Every reader below sees the engine as its release resolves it (resolveEngine): the block
 	// size, the memory budget and the batch settings the deployment left unstated.
 	m.resolved = resolveEngine(in, engine)

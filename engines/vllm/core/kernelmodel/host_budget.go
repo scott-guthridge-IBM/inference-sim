@@ -62,10 +62,35 @@ func hostBudgetOf(cluster scenario.Cluster, chip *hardware.Chip, par deployment.
 	return b
 }
 
+// HostFigure is one node of the pool's host memory as the engine plans it (SUB-14): the node's
+// stated memory and whose figure it is, the CPU KV tier one node holds, and the host-resident
+// Engram tables one node holds. Where the pool's tier is an external store's, the store reports
+// the node's host memory it holds (kvstore.Plugin.HostBytes), and a node's total counts the
+// store's figure in place of TierGiB.
+type HostFigure struct {
+	NodeGiB            float64
+	Source             scenario.PackagingSource
+	TierGiB, TablesGiB float64
+}
+
+// HostFigure is the pool's per-node host memory figure, false where no source states the node's
+// memory (then nothing is checked).
+func (m *Model) HostFigure() (HostFigure, bool) {
+	if m.host == nil {
+		return HostFigure{}, false
+	}
+	return HostFigure{NodeGiB: m.host.NodeGiB, Source: m.host.Source, TierGiB: m.host.TierGiB, TablesGiB: m.host.TablesGiB}, true
+}
+
 // checkHostBudget refuses a pool whose CPU tier and host-resident tables do not fit the node's
 // host memory, naming each figure and the two ways to settle it. vLLM would fail to pin the memory
-// at launch; BLIS would otherwise simulate a tier larger than the node.
-func checkHostBudget(in latencykernel.Inputs, k *latencykernel.Kernel, gpusPerNode int) error {
+// at launch; BLIS would otherwise simulate a tier larger than the node. It returns the pool's
+// figure, nil where the node's memory is not stated.
+//
+// A pool that runs external KV stores (kv_stores) keeps its cpu_dram tier in the stores, which
+// report its host memory per node; the pool's check then leaves the tier out, and the run checks
+// each node's total once the stores are built (the store's figure counted once, SUB-14).
+func checkHostBudget(in latencykernel.Inputs, k *latencykernel.Kernel, gpusPerNode int) (*hostBudget, error) {
 	var tiers []deployment.Tier
 	if o := in.Deployment.PoolOffload(in.PoolIndex); o != nil {
 		tiers = o.Tiers
@@ -73,11 +98,18 @@ func checkHostBudget(in latencykernel.Inputs, k *latencykernel.Kernel, gpusPerNo
 	tableBytes, shards := k.HostResidentTables()
 	pool := in.Deployment.Pools[in.PoolIndex]
 	b := hostBudgetOf(in.Scenario.Cluster, in.Chip, pool.Parallel, tiers, gpusPerNode, tableBytes, shards)
-	if b == nil || b.UsedGiB() <= b.NodeGiB {
-		return nil
+	if b == nil {
+		return nil, nil
 	}
-	return fmt.Errorf("%s pool: a node's host memory is %.0f GiB (%s), but the pool keeps %.1f GiB there: %.1f GiB of CPU KV tier "+
+	used, tier := b.UsedGiB(), b.TierGiB
+	if stores, _ := in.Deployment.PoolKVStores(in.PoolIndex); len(stores) > 0 {
+		used, tier = b.TablesGiB, 0
+	}
+	if used <= b.NodeGiB {
+		return b, nil
+	}
+	return nil, fmt.Errorf("%s pool: a node's host memory is %.0f GiB (%s), but the pool keeps %.1f GiB there: %.1f GiB of CPU KV tier "+
 		"and %.1f GiB of host-resident Engram tables. Shrink the cpu_dram tier, or state host_memory_gib in the cluster if the "+
 		"node has more (a chip entry states it only where the product fixes it)",
-		pool.Role, b.NodeGiB, b.Source, b.UsedGiB(), b.TierGiB, b.TablesGiB)
+		pool.Role, b.NodeGiB, b.Source, used, tier, b.TablesGiB)
 }

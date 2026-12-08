@@ -393,11 +393,13 @@ func (g *batchOutput) Transfers(b core.Batch) sched.TransferOutcome {
 	if g.off != nil {
 		// The offload workers' completed jobs (kv_connector_worker_meta) and completed loads
 		// (finished_recving), offload.go.
-		jobs, recv := g.off.take(b.ID)
+		jobs, recv, failed := g.off.take(b.ID)
 		if len(jobs) > 0 {
 			o.WorkerMeta = g.off.workerMeta(jobs)
 		}
 		o.FinishedRecving = append(o.FinishedRecving, recv...)
+		// A store's failed loads (kvstore.go), reported as a pull's are (pd.done).
+		o.FailedRecving = append(o.FailedRecving, failed...)
 	}
 	return o
 }

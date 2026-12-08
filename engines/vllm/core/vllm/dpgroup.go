@@ -120,6 +120,14 @@ func newDPGroup(st settings, pricer Pricer) (*DPGroup, error) {
 	if pricer == nil {
 		return nil, fmt.Errorf("vllm: a pricer is required: the latency kernel's, or fixed durations")
 	}
+	if o := st.offload; o != nil {
+		if reg, store := storeSpec(o.Spec, o.SpecModulePath); store {
+			// Each rank is an engine of its own to the store, and a group is given one store
+			// (kvstore.Engine); which rank's handle a group's ranks would share is not modelled.
+			return nil, fmt.Errorf("vllm: kv_offload spec %s (external store %s) beside data parallelism (%d ranks) is not "+
+				"modelled: a store serves one engine (%s)", o.Spec, reg.Name, st.dp.ranks, issueBase+"4")
+		}
+	}
 	n := st.dp.ranks
 	g := &DPGroup{settings: st, rankPreempted: make([]int, n), dp: &core.DP{LB: core.NewLoadBalancers(n, st.dp.clients)}, pricer: pricer, servesRender: st.servesRender, rankOf: map[string]int{}, abortedOn: map[string]int{},
 		queueSize: max(st.queueSize, 1), statsIntervalUs: max(st.dp.statsIntervalUs, 1), epoch: -1}

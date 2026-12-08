@@ -8,6 +8,8 @@ package engineconfig
 import (
 	"fmt"
 	"github.com/inference-sim/inference-sim/substrate/contracts/check"
+
+	"github.com/inference-sim/inference-sim/substrate/contracts/engine/kvstore"
 	"github.com/inference-sim/inference-sim/substrate/contracts/spec/deployment"
 )
 
@@ -43,6 +45,28 @@ type ConnectorOptions struct {
 	// p2p tier, the host memory of a peer instance (tiering/p2p/manager.py:232-246). A tier on a
 	// device (fs, obj) is one of the offload block's tiers instead.
 	SecondaryTiers []map[string]any `yaml:"secondary_tiers,omitempty"`
+	// SpecModulePath is the OffloadingConnector's spec_module_path, the module vLLM imports the
+	// offload's spec (offload.spec, spec_name) from when the release does not register it
+	// (vllm/v1/kv_offload/factory.py:30-51@4ba787ec). It is modelled only for a spec a plugin
+	// registered in this build stands for (StoreSpec), whose external store the engine reaches; a
+	// spec no plugin stands for is refused by offload-spec-known.
+	SpecModulePath string `yaml:"spec_module_path,omitempty"`
+}
+
+// StoreSpec reports whether an offload's spec (and its connector options' spec_module_path) is
+// one an external KV store plugin registered in this build stands for (kvstore.BySpec), which
+// the engine reaches in place of code vLLM would import. Options that do not decode name no module
+// path; CheckConnectorOptions reports them.
+func StoreSpec(o *deployment.Offload) bool {
+	if o == nil || o.Spec == "" {
+		return false
+	}
+	path := ""
+	if c, err := DecodeConnectorOptions(o.ConnectorOptions); err == nil && c != nil {
+		path = c.SpecModulePath
+	}
+	_, ok := kvstore.BySpec(o.Spec, path)
+	return ok
 }
 
 // kvLoadFailurePolicies is vLLM v0.32.0's closed literal (vllm/config/kv_transfer.py:117@0fda86a3).

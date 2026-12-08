@@ -805,7 +805,9 @@ func ruleList(p *pack.Pack) []pack.Rule {
 					return
 				}
 				for _, o := range in.Deployment.Offloads() {
-					if s := o.Offload.Spec; s != "" && !p.OffloadSpecs[s] {
+					// A spec an external KV store plugin of this build stands for is the plugin's
+					// (contracts/engine/kvstore); any other unregistered name stays refused.
+					if s := o.Offload.Spec; s != "" && !p.OffloadSpecs[s] && !engineconfig.StoreSpec(o.Offload) {
 						out.RuleErrorf("offload-spec-known",
 							"%s.spec: %q is not a registered spec in engine %s",
 							o.At, s, p.Version)
