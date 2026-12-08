@@ -14,6 +14,12 @@
         "kind": {
           "const": "Deployment"
         },
+        "kv_stores": {
+          "items": {
+            "$ref": "#/$defs/deployment.KVStore"
+          },
+          "type": "array"
+        },
         "name": {
           "type": "string"
         },
@@ -53,6 +59,28 @@
       "required": [
         "gpu",
         "node"
+      ],
+      "type": "object"
+    },
+    "deployment.KVStore": {
+      "additionalProperties": false,
+      "properties": {
+        "nodes": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "options": {
+          "description": "The pool's engine settings, in the engine's own names; validated by the engine, not by this schema.",
+          "type": "object"
+        },
+        "plugin": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plugin"
       ],
       "type": "object"
     },
@@ -153,6 +181,12 @@
         "instances": {
           "type": "integer"
         },
+        "kv_stores": {
+          "items": {
+            "$ref": "#/$defs/deployment.KVStore"
+          },
+          "type": "array"
+        },
         "labels": {
           "additionalProperties": {
             "type": "string"
@@ -207,6 +241,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "sidecar": {
+          "$ref": "#/$defs/deployment.Sidecar"
         }
       },
       "type": "object"
@@ -222,6 +259,18 @@
         },
         "scrape_jitter_us": {
           "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "deployment.Sidecar": {
+      "additionalProperties": false,
+      "properties": {
+        "enable_p2p_pull": {
+          "type": "boolean"
+        },
+        "kv_connector": {
+          "type": "string"
         }
       },
       "type": "object"

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/big"
 	"math/bits"
+	"slices"
 	"sort"
 	"strings"
 
@@ -34,6 +35,7 @@ func (d *Deployment) Validate() *validate.Problems {
 	d.validatePools(p)
 	d.validateOffload(p)
 	d.validatePoolKV(p)
+	d.validateKVStores(p)
 	d.validateRouter(p)
 	for i, pool := range d.Pools {
 		if pool.Instances != nil && *pool.Instances < 1 {
@@ -92,6 +94,17 @@ func (d *Deployment) validateRouter(p *validate.Problems) {
 	for i, m := range r.Manifests {
 		if strings.TrimSpace(m) == "" {
 			p.Field(fmt.Sprintf("router.manifests[%d]", i), "must name a file")
+		}
+	}
+	if s := r.Sidecar; s != nil {
+		// The sidecar's own checks (pkg/sidecar/proxy/options.go Validate): a known connector, and
+		// --enable-p2p-pull only with nixlv2.
+		if !slices.Contains(sidecarConnectors, s.Connector()) {
+			p.Field("router.sidecar.kv_connector", "%q is not a routing sidecar connector; one of %s",
+				s.KVConnector, strings.Join(sidecarConnectors, ", "))
+		} else if s.EnableP2PPull && s.Connector() != SidecarNIXLV2 {
+			p.Field("router.sidecar.enable_p2p_pull", "requires kv_connector %s, as the sidecar's --enable-p2p-pull does (got %q)",
+				SidecarNIXLV2, s.Connector())
 		}
 	}
 }
@@ -768,5 +781,57 @@ func validateOffloadBlock(p *validate.Problems, at string, o *Offload) {
 	}
 	if o.PrefetchDepth < 0 {
 		p.Field(at+".prefetch_depth", "must not be negative")
+	}
+}
+
+// validateKVStores checks the kv_stores blocks: each entry names a plugin, and its nodes are
+// distinct nodes of every pool that runs it. A block stated on the deployment is checked against
+// each pool that inherits it (Deployment.PoolKVStores). Two entries a pool runs may not share a
+// node: an engine reaches one store, so a node served twice leaves its engines two.
+func (d *Deployment) validateKVStores(p *validate.Problems) {
+	check := func(at string, list []KVStore) {
+		for i, s := range list {
+			at := fmt.Sprintf("%s[%d]", at, i)
+			if s.Plugin == "" {
+				p.Field(at+".plugin", "required: names a registered KV store plugin")
+			}
+			seen := map[int]bool{}
+			for j, n := range s.Nodes {
+				if n < 0 {
+					p.Field(fmt.Sprintf("%s.nodes[%d]", at, j), "must not be negative, got %d", n)
+				} else if seen[n] {
+					p.Field(fmt.Sprintf("%s.nodes[%d]", at, j), "duplicate node %d", n)
+				}
+				seen[n] = true
+			}
+		}
+	}
+	check("kv_stores", d.KVStores)
+	for i, pool := range d.Pools {
+		check(fmt.Sprintf("pools[%d].kv_stores", i), pool.KVStores)
+	}
+	for i, pool := range d.Pools {
+		list, at := d.PoolKVStores(i)
+		if pool.Nodes < 1 {
+			continue // validatePools reports the count
+		}
+		servedBy := map[int]int{}
+		for k, s := range list {
+			for j, n := range s.Nodes {
+				if n >= pool.Nodes {
+					p.Field(fmt.Sprintf("%s[%d].nodes[%d]", at, k, j), "node %d is not a node of pools[%d], which has %d", n, i, pool.Nodes)
+				}
+			}
+			for _, n := range s.NodesIn(pool.Nodes) {
+				if n < 0 || n >= pool.Nodes {
+					continue
+				}
+				if prev, dup := servedBy[n]; dup && prev != k {
+					p.Field(fmt.Sprintf("%s[%d]", at, k), "node %d of pools[%d] is also served by %s[%d]; an engine reaches one store", n, i, at, prev)
+					continue
+				}
+				servedBy[n] = k
+			}
+		}
 	}
 }

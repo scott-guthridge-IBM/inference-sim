@@ -49,6 +49,10 @@ type Deployment struct {
 
 	Offload    *Offload    `yaml:"offload,omitempty"`
 	PDTransfer *PDTransfer `yaml:"pd_transfer,omitempty"`
+	// KVStores are the external KV store plugins the deployment runs (KVStore), the default every
+	// pool that states none of its own inherits, as Offload is. Each entry's nodes count within
+	// each pool that inherits it.
+	KVStores []KVStore `yaml:"kv_stores,omitempty"`
 
 	// Router names the inputs of the llm-d router (the Endpoint Picker) that routes the
 	// deployment's requests. Absent means the router's built-in configuration in standalone
@@ -87,6 +91,10 @@ type Router struct {
 	// reads and the delay of the KV-cache events it ingests (SIM-19: the router's environment
 	// is the scenario's).
 	Environment *RouterEnvironment `yaml:"environment,omitempty"`
+	// Sidecar is the llm-d routing sidecar that fronts every pod (Sidecar). Absent means no
+	// sidecar acts on the KV source the router names: a request is never told to pull its KV from
+	// another pod.
+	Sidecar *Sidecar `yaml:"sidecar,omitempty"`
 }
 
 // RouterEnvironment is the router's surroundings, in microseconds.
@@ -99,6 +107,57 @@ type RouterEnvironment struct {
 	// KVEventDelayUs is the time from an engine publishing its KV-cache events to the router
 	// ingesting them; 0 is before any later routing decision.
 	KVEventDelayUs *int64 `yaml:"kv_event_delay_us,omitempty"`
+}
+
+// Sidecar states the flags the llm-d routing sidecar (llm-d-router pkg/sidecar/proxy) runs with in
+// front of each pod, under the sidecar's own flag names, so a simulator plays the sidecar the real
+// deployment runs rather than inferring it from the engines' connectors.
+//
+// The sidecar acts on the KV-cache-source header the router sets (x-llm-d-kv-cache-source-host-port)
+// only when the deployment can pull KV over the OffloadingConnector's P2P path (P2PPullAvailable).
+// It then adds {"remote_kv_source": {kv_request_id, remote_host, remote_port}} to the request's
+// kv_transfer_params: to the decode request of a decode-only request, replacing what the client
+// sent, and to the prefill request of a disaggregated one, beside the P/D connector's own params,
+// when the source is not the chosen prefill pod.
+type Sidecar struct {
+	// KVConnector is --kv-connector, the KV protocol between prefiller and decoder: one of
+	// nixlv2, shared-storage, sglang, mooncake or offloading. Unstated, it is the sidecar's
+	// default, nixlv2 (Connector).
+	KVConnector string `yaml:"kv_connector,omitempty"`
+	// EnableP2PPull is --enable-p2p-pull: the pods run the OffloadingConnector beside NIXL in a
+	// MultiConnector, so a prefill request can pull cached prefix from a peer. The sidecar accepts
+	// it only with --kv-connector=nixlv2.
+	EnableP2PPull bool `yaml:"enable_p2p_pull,omitempty"`
+}
+
+// The sidecar's --kv-connector values (llm-d-router pkg/sidecar/constants).
+const (
+	SidecarNIXLV2        = "nixlv2"
+	SidecarSharedStorage = "shared-storage"
+	SidecarSGLang        = "sglang"
+	SidecarMooncake      = "mooncake"
+	SidecarOffloading    = "offloading"
+)
+
+var sidecarConnectors = []string{SidecarNIXLV2, SidecarSharedStorage, SidecarSGLang, SidecarMooncake, SidecarOffloading}
+
+// Connector is the sidecar's --kv-connector, its default nixlv2 when the deployment states none.
+func (s *Sidecar) Connector() string {
+	if s.KVConnector == "" {
+		return SidecarNIXLV2
+	}
+	return s.KVConnector
+}
+
+// P2PPullAvailable reports whether the sidecar acts on a KV source the router names (the sidecar's
+// p2pPullAvailable, pkg/sidecar/proxy/connector_p2p.go): its connector is the OffloadingConnector,
+// or NIXL with the OffloadingConnector composed beside it (--enable-p2p-pull). A nil sidecar, one
+// the deployment does not state, never pulls.
+func (s *Sidecar) P2PPullAvailable() bool {
+	if s == nil {
+		return false
+	}
+	return s.Connector() == SidecarOffloading || (s.EnableP2PPull && s.Connector() == SidecarNIXLV2)
 }
 
 // Role distinguishes the engines of a disaggregated deployment.
@@ -167,6 +226,10 @@ type Pool struct {
 	// group stays on one node; PP and DP must be 1, and PCP and DPLocal unset or 1.
 	// Nodes counts distinct allocated nodes; unallocated GPUs may remain idle.
 	GPUPlacements []GPUPlacement `yaml:"gpu_placements,omitempty" nonnull:"sequence"`
+
+	// KVStores are the pool's own external KV store plugins (KVStore). A pool that states none
+	// takes the deployment's (Deployment.PoolKVStores).
+	KVStores []KVStore `yaml:"kv_stores,omitempty"`
 }
 
 // GPUPlacement identifies one physical GPU in the scenario's cluster. Node and
@@ -192,6 +255,50 @@ func (p *GPUPlacement) UnmarshalYAML(node *yaml.Node) error {
 	}
 	*p = GPUPlacement{Node: *raw.Node, GPU: *raw.GPU}
 	return nil
+}
+
+// KVStore is one external KV store plugin a deployment runs: a store server process, such as a
+// cache server one host runs for the engines on it, that engines reach through their offload
+// connector. It is software that is deployed and configured, so it belongs with the deployment;
+// which offloading spec reaches it is the offload block's, as for any connector.
+type KVStore struct {
+	// Plugin is the plugin's registered name.
+	Plugin string `yaml:"plugin"`
+	// Nodes are the nodes of the pool the plugin's stores run on, counted from the pool's first
+	// node (0 .. nodes-1). Absent means every node of the pool.
+	Nodes []int `yaml:"nodes,omitempty"`
+	// Options are the plugin's own options, held unopened like a pool's engine block: the
+	// plugin decodes and checks them.
+	Options EngineBlock `yaml:"options,omitempty"`
+}
+
+// PoolKVStores are the external KV store plugins pool i runs and the field path they are stated
+// at: the pool's own when it states any ("pools[i].kv_stores"), else the deployment's
+// ("kv_stores"); nil for a pool with none. i out of range is nil.
+func (d *Deployment) PoolKVStores(i int) (stores []KVStore, at string) {
+	if i < 0 || i >= len(d.Pools) {
+		return nil, ""
+	}
+	if s := d.Pools[i].KVStores; len(s) > 0 {
+		return s, fmt.Sprintf("pools[%d].kv_stores", i)
+	}
+	if len(d.KVStores) > 0 {
+		return d.KVStores, "kv_stores"
+	}
+	return nil, ""
+}
+
+// NodesIn is the nodes of a pool of poolNodes nodes the entry runs on, in order: its Nodes, or
+// every node of the pool when it states none.
+func (s KVStore) NodesIn(poolNodes int) []int {
+	if len(s.Nodes) > 0 {
+		return append([]int(nil), s.Nodes...)
+	}
+	out := make([]int, poolNodes)
+	for i := range out {
+		out[i] = i
+	}
+	return out
 }
 
 // Parallelism is the layout. EP is absent: see the package comment.

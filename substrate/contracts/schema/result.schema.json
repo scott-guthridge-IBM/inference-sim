@@ -179,6 +179,12 @@
         "kind": {
           "const": "Deployment"
         },
+        "kv_stores": {
+          "items": {
+            "$ref": "#/$defs/deployment.KVStore"
+          },
+          "type": "array"
+        },
         "name": {
           "type": "string"
         },
@@ -218,6 +224,28 @@
       "required": [
         "gpu",
         "node"
+      ],
+      "type": "object"
+    },
+    "deployment.KVStore": {
+      "additionalProperties": false,
+      "properties": {
+        "nodes": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "options": {
+          "description": "The pool's engine settings, in the engine's own names; validated by the engine, not by this schema.",
+          "type": "object"
+        },
+        "plugin": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plugin"
       ],
       "type": "object"
     },
@@ -318,6 +346,12 @@
         "instances": {
           "type": "integer"
         },
+        "kv_stores": {
+          "items": {
+            "$ref": "#/$defs/deployment.KVStore"
+          },
+          "type": "array"
+        },
         "labels": {
           "additionalProperties": {
             "type": "string"
@@ -372,6 +406,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "sidecar": {
+          "$ref": "#/$defs/deployment.Sidecar"
         }
       },
       "type": "object"
@@ -387,6 +424,18 @@
         },
         "scrape_jitter_us": {
           "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "deployment.Sidecar": {
+      "additionalProperties": false,
+      "properties": {
+        "enable_p2p_pull": {
+          "type": "boolean"
+        },
+        "kv_connector": {
+          "type": "string"
         }
       },
       "type": "object"
@@ -1494,6 +1543,143 @@
       ],
       "type": "object"
     },
+    "result.KVStoreConfigField": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "evidence",
+        "name"
+      ],
+      "type": "object"
+    },
+    "result.KVStorePlugin": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/result.KVStoreConfigField"
+          },
+          "type": "array"
+        },
+        "module": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "items": {
+            "$ref": "#/$defs/result.KVStorePluginParam"
+          },
+          "type": "array"
+        },
+        "store": {
+          "$ref": "#/$defs/result.KVStoreRelease"
+        },
+        "surface": {
+          "items": {
+            "$ref": "#/$defs/result.KVStoreSurfaceItem"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit",
+        "module",
+        "name",
+        "store",
+        "version"
+      ],
+      "type": "object"
+    },
+    "result.KVStorePluginParam": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "provenance": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "provenance",
+        "source",
+        "value"
+      ],
+      "type": "object"
+    },
+    "result.KVStoreRelease": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "release": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit",
+        "name",
+        "release"
+      ],
+      "type": "object"
+    },
+    "result.KVStoreSurfaceItem": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence",
+        "kind",
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
     "result.MeasuredPhase": {
       "additionalProperties": false,
       "properties": {
@@ -1698,6 +1884,10 @@
           "type": "object"
         },
         "kernel": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "kv_stores": {
           "additionalProperties": {},
           "type": "object"
         },
@@ -2149,6 +2339,12 @@
       "properties": {
         "engine_module": {
           "type": "string"
+        },
+        "kv_store_plugins": {
+          "items": {
+            "$ref": "#/$defs/result.KVStorePlugin"
+          },
+          "type": "array"
         },
         "llm_d": {
           "type": "string"

@@ -3,6 +3,8 @@ package deployment
 import (
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestRouterInputs(t *testing.T) {
@@ -40,6 +42,24 @@ func TestRouterInputs(t *testing.T) {
 			d.Pools[0].Role = RoleColocated
 			d.Pools[0].Labels = map[string]string{"llm-d.ai/role": "prefill"}
 		}, "pools[0].labels.llm-d.ai/role"},
+		{"sidecar over nixlv2 with p2p pull", func(d *Deployment) {
+			d.Router = &Router{Sidecar: &Sidecar{KVConnector: "nixlv2", EnableP2PPull: true}}
+		}, ""},
+		{"sidecar over the offloading connector", func(d *Deployment) {
+			d.Router = &Router{Sidecar: &Sidecar{KVConnector: "offloading"}}
+		}, ""},
+		{"sidecar at its default connector with p2p pull", func(d *Deployment) {
+			d.Router = &Router{Sidecar: &Sidecar{EnableP2PPull: true}}
+		}, ""},
+		{"sidecar connector unknown", func(d *Deployment) {
+			d.Router = &Router{Sidecar: &Sidecar{KVConnector: "nixl"}}
+		}, "router.sidecar.kv_connector"},
+		{"p2p pull over the offloading connector", func(d *Deployment) {
+			d.Router = &Router{Sidecar: &Sidecar{KVConnector: "offloading", EnableP2PPull: true}}
+		}, "router.sidecar.enable_p2p_pull"},
+		{"p2p pull over shared storage", func(d *Deployment) {
+			d.Router = &Router{Sidecar: &Sidecar{KVConnector: "shared-storage", EnableP2PPull: true}}
+		}, "router.sidecar.enable_p2p_pull"},
 		{"bad label key", func(d *Deployment) { d.Pools[1].Labels = map[string]string{"-bad": "x"} }, "pools[1].labels"},
 		{"bad label value", func(d *Deployment) { d.Pools[1].Labels = map[string]string{"app": "has space"} }, "pools[1].labels.app"},
 	}
@@ -91,5 +111,47 @@ func TestLabelSyntax(t *testing.T) {
 		if got := validLabelValue(v); got != want {
 			t.Errorf("validLabelValue(%q) = %v, want %v", v, got, want)
 		}
+	}
+}
+
+// The sidecar pulls from a router-named source only as its p2pPullAvailable says: over the
+// offloading connector, or over nixlv2 with --enable-p2p-pull; never when the deployment states no
+// sidecar.
+func TestSidecarP2PPullAvailable(t *testing.T) {
+	for _, tc := range []struct {
+		s    *Sidecar
+		want bool
+	}{
+		{nil, false},
+		{&Sidecar{}, false},
+		{&Sidecar{EnableP2PPull: true}, true}, // the default connector, nixlv2
+		{&Sidecar{KVConnector: "nixlv2"}, false},
+		{&Sidecar{KVConnector: "nixlv2", EnableP2PPull: true}, true},
+		{&Sidecar{KVConnector: "offloading"}, true},
+		{&Sidecar{KVConnector: "mooncake", EnableP2PPull: true}, false},
+		{&Sidecar{KVConnector: "shared-storage"}, false},
+	} {
+		if got := tc.s.P2PPullAvailable(); got != tc.want {
+			t.Errorf("%+v: P2PPullAvailable %v, want %v", tc.s, got, tc.want)
+		}
+	}
+}
+
+// A router block's sidecar reads under the sidecar's flag names, and a document without one
+// writes back without the key.
+func TestSidecarYAML(t *testing.T) {
+	var r Router
+	if err := yaml.Unmarshal([]byte("sidecar: {kv_connector: nixlv2, enable_p2p_pull: true}\n"), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Sidecar == nil || *r.Sidecar != (Sidecar{KVConnector: "nixlv2", EnableP2PPull: true}) {
+		t.Fatalf("sidecar %+v, want nixlv2 with p2p pull", r.Sidecar)
+	}
+	out, err := yaml.Marshal(Router{EPPFlags: []string{"--pool-name=x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "sidecar") {
+		t.Fatalf("a router without a sidecar wrote %q", out)
 	}
 }

@@ -793,6 +793,58 @@ type Revisions struct {
 	LLMD string `yaml:"llm_d,omitempty"`
 	// EngineModule is the engine's version: the simulator's own, as the engines are packages of its module.
 	EngineModule string `yaml:"engine_module,omitempty"`
+	// KVStorePlugins are the external KV store plugins the run used (the deployment's
+	// kv_stores), sorted by name, each once, with the manifest each stated. Absent when it used
+	// none.
+	KVStorePlugins []KVStorePlugin `yaml:"kv_store_plugins,omitempty"`
+}
+
+// KVStorePlugin is one external KV store plugin a run used: its registered name and the manifest
+// it stated (the store contract's Manifest), copied: the plugin's module and build, the store
+// release it models, its surface with X9 statuses, the store's configuration fields with VLM-3
+// classes, and every parameter it used with its provenance.
+type KVStorePlugin struct {
+	Name    string               `yaml:"name"`
+	Module  string               `yaml:"module"`
+	Version string               `yaml:"version"`
+	Commit  string               `yaml:"commit"`
+	Store   KVStoreRelease       `yaml:"store"`
+	Surface []KVStoreSurfaceItem `yaml:"surface,omitempty"`
+	Fields  []KVStoreConfigField `yaml:"fields,omitempty"`
+	Params  []KVStorePluginParam `yaml:"params,omitempty"`
+}
+
+// KVStoreRelease is the store a plugin models: its name, release and commit.
+type KVStoreRelease struct {
+	Name    string `yaml:"name"`
+	Release string `yaml:"release"`
+	Commit  string `yaml:"commit"`
+}
+
+// KVStoreSurfaceItem is one eviction policy, storage backend, placement strategy or replication
+// mode of the modelled release, with its X9 status and evidence.
+type KVStoreSurfaceItem struct {
+	Kind     string `yaml:"kind"`
+	Name     string `yaml:"name"`
+	Status   string `yaml:"status"`
+	Evidence string `yaml:"evidence"`
+}
+
+// KVStoreConfigField is one of the real store's configuration fields with its VLM-3 class and
+// evidence.
+type KVStoreConfigField struct {
+	Name     string `yaml:"name"`
+	Class    string `yaml:"class"`
+	Evidence string `yaml:"evidence"`
+}
+
+// KVStorePluginParam is one value a plugin used, with its unit, provenance and source.
+type KVStorePluginParam struct {
+	Name       string `yaml:"name"`
+	Value      string `yaml:"value"`
+	Unit       string `yaml:"unit,omitempty"`
+	Provenance string `yaml:"provenance"`
+	Source     string `yaml:"source"`
 }
 
 // Reference names another Result document.
@@ -1066,11 +1118,15 @@ type Reports struct {
 	// defines it (inference-sim/inference-sim#2761).
 	Kernel     map[string]any `yaml:"kernel,omitempty"`
 	Saturation map[string]any `yaml:"saturation,omitempty"`
+	// KVStores are the external KV stores' exported series at the end of the run, keyed by the
+	// plugin's name and the store's index among that plugin's stores ("<plugin>/<index>").
+	KVStores map[string]any `yaml:"kv_stores,omitempty"`
 }
 
 // IsZero reports whether no component reported, so the key is omitted.
 func (r Reports) IsZero() bool {
-	return len(r.Engine) == 0 && len(r.Router) == 0 && len(r.Kernel) == 0 && len(r.Saturation) == 0
+	return len(r.Engine) == 0 && len(r.Router) == 0 && len(r.Kernel) == 0 && len(r.Saturation) == 0 &&
+		len(r.KVStores) == 0
 }
 
 // Override is one setting the run simulated differently from its input.
