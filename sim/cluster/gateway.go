@@ -79,6 +79,11 @@ type Placement struct {
 	// Scores maps instance IDs to the scores the primary scheduling profile gave them, for the
 	// decision trace. May be nil.
 	Scores map[string]float64
+	// PrefillKVTransferParams are the kv_transfer_params, a JSON object, the routing sidecar adds
+	// to the prefill request of a disaggregated request (llm-d-router addP2PPullToPrefill), or
+	// none. They compose with the prefill's own P/D params (p2pPrefillParams), and the decode
+	// request is not given them. A request decoded with no separate prefill ignores them.
+	PrefillKVTransferParams string
 }
 
 // GatewayHost is the cluster as a Gateway sees it.
@@ -424,6 +429,9 @@ func (cs *ClusterSimulator) dispatchDisaggregated(req *sim.Request, p Placement)
 		// A NIXL prefill engine keeps the finished prefill KV for the decode pull (INV-PD-7).
 		// (A push pair's prefill engine frees its KV when its transfer ends: nothing to hold.)
 		RetainKVOnFinish: cs.config.PDPrefillKVHold && !parent.Push,
+		// What the routing sidecar adds to the prefill request; the client's own params are not
+		// forwarded, as the sidecar rebuilds the prefill request's kv_transfer_params.
+		KVTransferParams: p.PrefillKVTransferParams,
 	}
 	if cs.config.PDPrefillSamplesFirstToken && len(req.OutputTokens) > 0 {
 		// The P/D proxy's prefill leg is max_tokens 1 (vLLM's toy_proxy_server.py:167-169; llm-d's

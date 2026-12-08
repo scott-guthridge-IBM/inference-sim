@@ -209,6 +209,9 @@ type EngineDriver struct {
 	peerWrites map[engine.TransferID]string
 	// legs are the push-model legs (engine_driver_push.go) injected and not yet handed to the engine.
 	legs map[string]*pushLeg
+	// storeJobs reports whether a transfer is a job the engine began through an external KV
+	// store's handle (SetStoreJobs); nil when the engine reaches no store.
+	storeJobs func(engine.TransferID) bool
 
 	// stalledSteps counts the steps since one last emitted a token or finished a request, and
 	// stallErr is the watchdog's error once the count passes the limit (SIM-7).

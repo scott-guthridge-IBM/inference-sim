@@ -262,6 +262,10 @@ func withPoolChips(def func(int, sim.InstanceConfig) (*sim.EngineDriver, error),
 	if len(variants) == 0 {
 		return def
 	}
+	if kvStoreHost != nil {
+		logrus.Fatalf("scenario %q: the deployment runs external KV stores (kv_stores) and places instances on node pools "+
+			"of other chips, which the store host does not price yet: each store's links take one chip's rates", kernelScenario)
+	}
 	factories := map[string]func(int, sim.InstanceConfig) (*sim.EngineDriver, error){}
 	keys := make([]string, 0, len(variants))
 	for k := range variants {

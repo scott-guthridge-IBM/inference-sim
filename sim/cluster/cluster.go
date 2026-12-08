@@ -50,6 +50,8 @@ type ClusterSimulator struct {
 	routerSender      eventSender
 	kvConnectorSender eventSender
 	autoscalerSender  eventSender
+	// kvStores hosts the run's external KV stores (DeploymentConfig.KVStores), nil for none.
+	kvStores *KVStoreHost
 	// clusterAutoscaler decides node counts from the pending-placement queue (cluster_autoscaler.go);
 	// nil for none.
 	clusterAutoscaler ClusterAutoscaler
@@ -69,7 +71,7 @@ type ClusterSimulator struct {
 	// observePop, set only by tests, sees the key of every event the loop takes.
 	observePop        func(eventKey)
 	gateway           Gateway
-	daemonQueued      int            // daemon gateway callbacks in clusterEvents (they do not keep the run alive)
+	daemonQueued      int            // daemon events in clusterEvents: gateway background callbacks and idle stores' wakes (they do not keep the run alive)
 	ffStack           []int          // nextRequestWork's scratch stack of heap indices
 	rejectedRequests  int            // INV-1: requests an admission check refused
 	routingRejections int            // INV-1: requests no endpoint could serve
@@ -574,6 +576,10 @@ func BuildClusterSimulator(config DeploymentConfig, requestSource RequestSource,
 
 	cs.pdLinks = NewLinkArbiter()
 	cs.pdLinkFlows = make(map[FlowID]*ParentRequest)
+	if config.KVStores != nil {
+		cs.kvStores = config.KVStores
+		cs.kvStores.bind(cs)
+	}
 	for _, inst := range cs.instances {
 		cs.wireInstance(inst)
 	}
@@ -670,6 +676,9 @@ func (cs *ClusterSimulator) wireInstance(inst *InstanceSimulator) {
 		})
 	})
 	cs.registerPeer(inst)
+	if cs.kvStores != nil {
+		cs.kvStores.bindInstance(inst)
+	}
 	inst.onTransition = func(inst *InstanceSimulator) {
 		if cs.gateway != nil {
 			cs.gateway.OnInstanceChange(inst)
@@ -847,6 +856,12 @@ func (c *ClusterSimulator) Run() error {
 	if arrivalCount == 0 {
 		logrus.Warn("[cluster] no requests provided — simulation will produce zero results")
 	}
+	if c.kvStores != nil {
+		c.kvStores.start(c.clock)
+		if err := c.kvStores.err; err != nil {
+			return err
+		}
+	}
 
 	// 3. Shared-clock event loop (BC-4: cluster events before instance events)
 	var lastProgress int64
@@ -913,10 +928,13 @@ func (c *ClusterSimulator) Run() error {
 				stoppedAtHorizon = true
 				break
 			}
-			if cb, ok := entry.event.(*CallbackEvent); !ok || !cb.daemon {
+			if !isDaemon(entry.event) {
 				lastProgress = c.clock
 			}
 			entry.event.Execute(c)
+			if err := c.drainKVStores(); err != nil {
+				return err
+			}
 		} else {
 			prevClusterClock := c.clock
 			c.clock = instanceTime
@@ -946,6 +964,9 @@ func (c *ClusterSimulator) Run() error {
 			if sk, ok := ev.(interface{ Skipped() bool }); ok && sk.Skipped() {
 				c.clock = prevClusterClock
 			}
+			if err := c.drainKVStores(); err != nil {
+				return err
+			}
 
 			for i, m := range members {
 				c.afterInstanceEvent(m, before[i])
@@ -960,6 +981,11 @@ func (c *ClusterSimulator) Run() error {
 	}
 	if c.abortErr != nil {
 		return fmt.Errorf("gateway: %w", c.abortErr)
+	}
+	if c.kvStores != nil {
+		if err := c.kvStores.finish(); err != nil {
+			return err
+		}
 	}
 
 	c.maybeDeliverProgressSnapshot(true)
@@ -1197,12 +1223,25 @@ func (c *ClusterSimulator) maybeFastForward(bound int64) {
 	if !ok {
 		return
 	}
-	if cb, ok := c.clusterEvents[0].event.(*CallbackEvent); !ok || !cb.daemon {
+	if !isDaemon(c.clusterEvents[0].event) {
 		return
 	}
 	if next := c.nextRequestWork(bound); next != math.MaxInt64 && next > c.clock {
 		ff.FastForwardIdle(next)
 	}
+}
+
+// isDaemon reports whether ev is a daemon event: one that runs when its time comes but never keeps
+// the run alive on its own (a gateway background callback, or a store's wake while no engine waits
+// on the store). Every daemon event in clusterEvents is counted in daemonQueued.
+func isDaemon(ev ClusterEvent) bool {
+	switch e := ev.(type) {
+	case *CallbackEvent:
+		return e.daemon
+	case *KVStoreWakeEvent:
+		return e.daemon
+	}
+	return false
 }
 
 // nextRequestWork is the time of the earliest cluster event that is not a daemon callback, or
@@ -1224,7 +1263,7 @@ func (c *ClusterSimulator) nextRequestWork(bound int64) int64 {
 		if e.Timestamp() >= next {
 			continue
 		}
-		if cb, ok := e.(*CallbackEvent); ok && cb.daemon {
+		if isDaemon(e) {
 			stack = append(stack, 2*i+1, 2*i+2)
 			continue
 		}

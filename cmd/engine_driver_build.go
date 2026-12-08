@@ -81,6 +81,16 @@ func engineDriverFactory(ref engineRef, horizon, seed int64, latency latencyMode
 	// The run's file systems under the fs tiers' root_dirs, shared by every engine of the model
 	// (#1698): one store for each (model, root_dir).
 	storage := newTierStorage()
+	// The deployment's external KV stores (kv_stores), built once for the run; the cluster hosts
+	// them (DeploymentConfig.KVStores).
+	stores, err := runKVStores(horizon, seed)
+	if err != nil {
+		logrus.Fatalf("scenario %q: %v", kernelScenario, err)
+	}
+	kvStoreHost = nil
+	if stores != nil {
+		kvStoreHost = stores.host
+	}
 	// buildEngine builds one engine for the instance at index from its pool, placing it and setting
 	// its front end, and returns the driver configuration its host overheads need. For an external
 	// DP replica this builds the whole shared group once (at the replica's base index); the per-rank
@@ -126,6 +136,9 @@ func engineDriverFactory(ref engineRef, horizon, seed int64, latency latencyMode
 			}
 		}
 		storage.share(eng, model)
+		if err := stores.attach(eng, index, poolOf(index, ic)); err != nil {
+			return nil, sim.EngineDriverConfig{}, fmt.Errorf("scenario %q: %w", kernelScenario, err)
+		}
 		// --renderer-num-workers and --api-server-count are vLLM's API-server settings, which
 		// blis-schemas does not carry yet; the engine resolves them into the admission queue its
 		// plan states, and the driver queues requests on that shape.

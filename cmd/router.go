@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	blisschemas "github.com/inference-sim/inference-sim/substrate/contracts"
 	"github.com/inference-sim/inference-sim/substrate/contracts/spec/deployment"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -326,7 +327,32 @@ func newGateway(in routerInputs, model string, adapters ...string) *llmd.Gateway
 		Logger:           routerLogger(),
 		// nothing downstream of the router's decision is recorded unless the run traces decisions
 		SkipRouterForOneEndpoint: !routerDecisionsRecorded(),
+		KVSourcePull:             sidecarPullsKVSource(),
 	})
+}
+
+// sidecarPullsKVSource reports whether the routing sidecars of the run's deployment act on the KV
+// source the router names (pullsKVSource). A run without a scenario deployment has no sidecar to
+// pull.
+func sidecarPullsKVSource() bool {
+	if kernelScenario == "" {
+		return false
+	}
+	_, dep, err := blisschemas.LoadBundle(engineScenarioPath())
+	if err != nil || dep == nil {
+		return false
+	}
+	return pullsKVSource(dep)
+}
+
+// pullsKVSource reports whether the routing sidecar dep states (router.sidecar) acts on the KV
+// source the router names, as llm-d-router's p2pPullAvailable decides
+// (pkg/sidecar/proxy/connector_p2p.go): its --kv-connector is offloading, or nixlv2 with
+// --enable-p2p-pull. The sidecar is stated, never inferred from the engines' connectors: a
+// deployment that states none has no sidecar pull. A decode-only request then pulls on its decode
+// engine, a disaggregated one on its prefill engine (llmd.Gateway).
+func pullsKVSource(dep *deployment.Deployment) bool {
+	return dep.Router != nil && dep.Router.Sidecar.P2PPullAvailable()
 }
 
 // roleLabel is the llm-d pod label naming a pod's P/D role.

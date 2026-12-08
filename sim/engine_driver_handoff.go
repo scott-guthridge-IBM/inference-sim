@@ -58,6 +58,11 @@ func (d *EngineDriver) startTransfers(ts []engine.Transfer, now int64) {
 // than computeEnd, when the compute stream they wait on frees.
 func (d *EngineDriver) startTransfersAfter(ts []engine.Transfer, now, computeEnd int64) {
 	for _, t := range ts {
+		if d.storeJobs != nil && d.storeJobs(t.ID) {
+			// A job of an external KV store (engine_driver_kvstore.go): the store times it, so
+			// it is neither priced from its Move nor queued behind the tier's other copies.
+			continue
+		}
 		if isPeerWrite(t) {
 			d.startPeerWrite(t, d.priceWrite(t), now)
 			continue

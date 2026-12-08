@@ -86,3 +86,95 @@ func TestAHandoffBetweenUnpeeredInstancesSetsNoKVTransferParams(t *testing.T) {
 		}
 	}
 }
+
+// sidecarPull is the routing sidecar's P/D pull as the gateway hands it to the cluster
+// (Placement.PrefillKVTransferParams).
+const sidecarPull = `{"remote_kv_source":{"kv_request_id":"r","remote_host":"peer","remote_port":7777}}`
+
+// runSidecarPull runs one disaggregated request whose placement carries the sidecar's pull, over two
+// tagged engines, peered when peered is set, and returns the parent and the params each sub-request
+// reached its engine with.
+func runSidecarPull(t *testing.T, peered bool) (parent *ParentRequest, pre, dec string) {
+	t.Helper()
+	var engines []*tagged
+	cfg := newTestDisaggDeploymentConfig(2, 1, 1)
+	if peered {
+		cfg.PeerEndpoint = func(id InstanceID) plan.Endpoint { return testInstanceEndpoint(id) }
+	}
+	cfg.NewEngine = func(index int, _ sim.InstanceConfig) (*sim.EngineDriver, error) {
+		fifo, err := enginetest.NewFIFO(enginetest.FIFOConfig{MaxRunning: 4, TokenBudget: 256, InFlight: 1, StepBaseUs: 10})
+		if err != nil {
+			return nil, err
+		}
+		addr := "" // an engine without a peer address hands off over the P/D connector
+		if peered {
+			addr = []string{"prefill:5710", "decode:5711"}[index]
+		}
+		e := &tagged{talker: &talker{FIFO: fifo, addr: addr, arrivals: new([]arrival), placed: map[string]plan.Endpoint{}},
+			params: map[string]string{}}
+		engines = append(engines, e)
+		return sim.NewEngineDriver(e, sim.EngineDriverConfig{Horizon: 1 << 40}), nil
+	}
+	reqs := newTestRequests(1)
+	reqs[0].KVTransferParams = `{"client":"params"}`
+	cs := newTestCluster(cfg, NewSliceRequestSource(reqs), nil)
+	cs.SetGateway(&fakeGateway{disaggregate: true, prefillParams: sidecarPull})
+	mustRun(t, cs)
+	if len(cs.parentRequests) != 1 {
+		t.Fatalf("%d parent requests, want 1", len(cs.parentRequests))
+	}
+	for _, p := range cs.parentRequests {
+		parent = p
+	}
+	if parent.CompletionTime == 0 {
+		t.Fatal("the request did not complete")
+	}
+	if reqs[0].KVTransferParams != `{"client":"params"}` {
+		t.Errorf("the client request's kv_transfer_params became %s", reqs[0].KVTransferParams)
+	}
+	return parent, engines[0].params[parent.PrefillSubReqID], engines[1].params[parent.DecodeSubReqID]
+}
+
+// The routing sidecar's pull reaches the prefill sub-request alone (llm-d-router
+// addP2PPullToPrefill): over a P/D connector it is the prefill's only kv_transfer_params, the
+// client's are not forwarded, and the decode sub-request is given none.
+func TestASidecarPullReachesThePrefillSubRequestOnly(t *testing.T) {
+	_, pre, dec := runSidecarPull(t, false)
+	if pre != sidecarPull {
+		t.Errorf("prefill kv_transfer_params %q, want the sidecar's %s", pre, sidecarPull)
+	}
+	if dec != "" {
+		t.Errorf("decode kv_transfer_params %q, want none", dec)
+	}
+}
+
+// Over a p2p handoff the sidecar's pull composes with the prefill's own params: the prefill is told
+// both to keep its KV for the remote decoder and to pull its prefix from the source, and the
+// decode sub-request is told only to pull from the prefill instance.
+func TestASidecarPullComposesWithTheP2PHandoff(t *testing.T) {
+	parent, pre, dec := runSidecarPull(t, true)
+	want := `{"remote_decoder":{"kv_request_id":"` + p2pTransferID(parent) + `"},` + sidecarPull[1:]
+	if pre != want {
+		t.Errorf("prefill kv_transfer_params %s, want %s", pre, want)
+	}
+	var d map[string]map[string]any
+	if err := json.Unmarshal([]byte(dec), &d); err != nil || len(d) != 1 || d["remote_prefiller"] == nil {
+		t.Errorf("decode kv_transfer_params %q (%v), want remote_prefiller alone", dec, err)
+	}
+}
+
+// composeKVTransferParams holds both objects' keys, the added one's winning a key both state, and
+// writes them in sorted order; an empty side is the other unchanged.
+func TestComposeKVTransferParams(t *testing.T) {
+	for _, tc := range []struct{ base, added, want string }{
+		{"", "", ""},
+		{`{"b":1}`, "", `{"b":1}`},
+		{"", `{"a":2}`, `{"a":2}`},
+		{`{"z":{"x":1}}`, `{"a":2}`, `{"a":2,"z":{"x":1}}`},
+		{`{"a":1,"b":3}`, `{"a":2}`, `{"a":2,"b":3}`},
+	} {
+		if got := composeKVTransferParams(tc.base, tc.added); got != tc.want {
+			t.Errorf("compose(%s, %s) = %s, want %s", tc.base, tc.added, got, tc.want)
+		}
+	}
+}

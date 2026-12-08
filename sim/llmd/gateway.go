@@ -30,6 +30,8 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -83,7 +85,17 @@ type Options struct {
 	// Logger receives the router's logs. The zero value discards them. It must never write to
 	// stdout (INV-6).
 	Logger logr.Logger
+	// KVSourcePull is whether the routing sidecars can pull a request's KV from the source the
+	// router names: the sidecar's p2pPullAvailable, for the sidecar the deployment states
+	// (router.sidecar, deployment.Sidecar.P2PPullAvailable). Unset, a named source is ignored, as a
+	// sidecar over another connector, or no sidecar, ignores it.
+	KVSourcePull bool
 }
+
+// p2pConnectorPort is the port the routing sidecar names for a KV source's P2P tier: its
+// --p2p-connector-port default (llm-d-router pkg/sidecar/proxy), the base port a pod with one
+// data-parallel rank binds.
+const p2pConnectorPort = 7777
 
 // DefaultEPPFlags are the router flags BLIS uses when a deployment supplies none: a standalone
 // router whose pool is every BLIS pod.
@@ -744,6 +756,13 @@ func (g *Gateway) finishRequest(f *flight, fl embed.Flight, d embed.Decision, re
 			g.observe("encode", fmt.Sprintf("%s %s", f.req.ID, strings.Join(ids, ",")))
 		}
 	}
+	if d.KVSource != "" {
+		if p.Prefill == "" {
+			g.pullFromKVSource(f, decode, d.KVSource)
+		} else {
+			p.PrefillKVTransferParams = g.prefillPullParams(f, d.KVSource, d.Prefill)
+		}
+	}
 	g.applyModelRewrite(f, d)
 	f.fl = fl
 	f.dispatched = true
@@ -763,6 +782,100 @@ func (g *Gateway) finishRequest(f *flight, fl embed.Flight, d embed.Decision, re
 	}
 	g.host.Dispatch(f.req, p)
 }
+
+// pullFromKVSource plays the routing sidecar's decode-only P2P pull (llm-d-router
+// pkg/sidecar/proxy connector_p2p.go decodeWithP2PSource, dispatch.go): when the connector can pull
+// (KVSourcePull), the source is host:port, and it is another instance than the one computing the
+// request, the request's kv_transfer_params are replaced by
+// {"remote_kv_source": {kv_request_id, remote_host, remote_port}}. The request's ID stands for the
+// sidecar's fresh UUID, so runs stay deterministic. Otherwise the request goes unchanged, as the
+// sidecar drops the header.
+func (g *Gateway) pullFromKVSource(f *flight, decode *cluster.InstanceSimulator, source string) {
+	if !g.opts.KVSourcePull {
+		return
+	}
+	host, _, err := net.SplitHostPort(source)
+	if err != nil || host == "" {
+		return
+	}
+	if src := g.instanceAt(source); src == nil || src.ID() == decode.ID() {
+		return
+	}
+	b, err := json.Marshal(map[string]any{"remote_kv_source": map[string]any{
+		"kv_request_id": f.req.ID, "remote_host": host, "remote_port": p2pConnectorPort}})
+	if err != nil {
+		panic(fmt.Sprintf("llmd: kv_transfer_params for %s: %v", f.req.ID, err))
+	}
+	f.req.KVTransferParams = string(b)
+	if g.observe != nil {
+		g.observe("kvsource", fmt.Sprintf("%s %s", f.req.ID, f.req.KVTransferParams))
+	}
+}
+
+// prefillPullParams plays the routing sidecar's P/D pull (llm-d-router pkg/sidecar/proxy
+// connector_nixlv2.go, connector_p2p.go addP2PPullToPrefill, dispatch.go): when the connector can
+// pull (KVSourcePull), the source is host:port, and it is not the prefill endpoint the router chose
+// (both normalized), the prefill request is given {"remote_kv_source": {kv_request_id, remote_host,
+// remote_port}} beside its P/D params (cluster.Placement.PrefillKVTransferParams). The request's ID
+// stands for the sidecar's fresh UUID, so runs stay deterministic. The decode request is unchanged.
+// Otherwise there are none, as the sidecar drops the header.
+func (g *Gateway) prefillPullParams(f *flight, source, prefill string) string {
+	if !g.opts.KVSourcePull {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(source); err != nil || host == "" {
+		return ""
+	}
+	src := normalizeEndpoint(source)
+	if src == normalizeEndpoint(prefill) {
+		return ""
+	}
+	host, _, _ := net.SplitHostPort(src)
+	b, err := json.Marshal(map[string]any{"remote_kv_source": map[string]any{
+		"kv_request_id": f.req.ID, "remote_host": host, "remote_port": p2pConnectorPort}})
+	if err != nil {
+		panic(fmt.Sprintf("llmd: prefill kv_transfer_params for %s: %v", f.req.ID, err))
+	}
+	if g.observe != nil {
+		g.observe("kvsource-prefill", fmt.Sprintf("%s %s", f.req.ID, b))
+	}
+	return string(b)
+}
+
+// normalizeEndpoint canonicalizes an endpoint for comparison, as the routing sidecar does
+// (pkg/sidecar/proxy/connector_p2p.go normalizeEndpoint): a scheme-qualified value is reduced to its
+// host:port, and host and port are re-joined so IPv6 literals compare alike. A value without a
+// parseable port is returned scheme-stripped.
+func normalizeEndpoint(s string) string {
+	hostport := s
+	if scheme, rest, ok := strings.Cut(s, "://"); ok && scheme != "" {
+		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			hostport = u.Host
+		} else {
+			hostport = rest
+		}
+	}
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return hostport
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		host = addr.String()
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// InstanceAt is the instance a router endpoint address names ("host:port", or the host alone),
+// as the router names endpoints (cluster.EndpointResolver).
+func (g *Gateway) InstanceAt(addr string) (cluster.InstanceID, bool) {
+	inst := g.instanceAt(addr)
+	if inst == nil {
+		return "", false
+	}
+	return inst.ID(), true
+}
+
+var _ cluster.EndpointResolver = (*Gateway)(nil)
 
 // checkEvictions observes flow control's in-flight eviction signals, as the ext_proc server's
 // stream loop does: a dispatched request whose signal has closed is revoked, in a fresh event

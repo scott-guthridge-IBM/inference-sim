@@ -91,6 +91,8 @@ type resultMetrics struct {
 	Engine map[string]any
 	Router map[string]any
 	Kernel map[string]any
+	// KVStores are the external KV stores' series (kvStoreReports), nil without stores.
+	KVStores map[string]any
 	// InjectedByClass is the cluster's per-SLO-class arrival count, goodput's denominator.
 	InjectedByClass map[string]int64
 	// ClockUs is the cluster's clock when the run ended, and HorizonUs the horizon it ran to.
@@ -121,7 +123,7 @@ func buildResultOf(in resultInputs, out resultMetrics, sum sim.MeasuredSummary, 
 		Estimate:        result.Estimate{Replications: 1, NoInterval: result.NoIntervalStatement},
 		Requests:        out.Ledger,
 		RequestRows:     out.Rows,
-		Reports:         result.Reports{Engine: out.Engine, Router: out.Router, Kernel: out.Kernel},
+		Reports:         result.Reports{Engine: out.Engine, Router: out.Router, Kernel: out.Kernel, KVStores: out.KVStores},
 		Artifacts:       in.Artifacts,
 	}
 	if in.Scenario != nil {

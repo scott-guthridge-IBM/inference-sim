@@ -55,7 +55,8 @@ func (e *PrefillRoutingEvent) Execute(cs *ClusterSimulator) {
 	cs.inFlightRequests[target]++
 	if params, ok := cs.p2pPrefillParams(e.parentReq); ok {
 		e.parentReq.P2P = true
-		e.request.KVTransferParams = params
+		// The handoff's params beside any the routing sidecar added (Placement.PrefillKVTransferParams).
+		e.request.KVTransferParams = composeKVTransferParams(params, e.request.KVTransferParams)
 	}
 	inst.InjectRequestOnline(e.request, e.time)
 }

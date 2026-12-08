@@ -2155,3 +2155,71 @@ func (v *vllmReplay) Finish(id string, shape workload.AgentXPromptShape, out int
 	// The last sampled token is never computed: its KV is not written.
 	return v.r.Finish(id, shape.Len()+max(out-1, 0))
 }
+
+// External KV stores (cmd/kvstore_host.go): where a pool's nodes, GPUs and links are, as the KV
+// store host places stores and engines on them. It is here because only this file reaches
+// blis-vllm.
+
+// kvStorePoolsOf is each pool the run builds engines from, by its index in the deployment: the
+// colocated pool, or a disaggregated run's prefill and decode pools. clusterNodes is the
+// scenario's node count; a one-node cluster states no NIC links.
+func kvStorePoolsOf(pd *kernelPools, colocated *kernelmodel.Model, clusterNodes int) (map[int]*kvStorePool, error) {
+	models := map[int]*kernelmodel.Model{}
+	firstDecode := 0
+	switch {
+	case pd != nil:
+		indices, err := build.PoolIndices(kernelScenario, kernelmodel.Repos{Scenarios: kernelScenarioDir, Data: mustRunData()})
+		if err != nil {
+			return nil, err
+		}
+		models[indices[deployment.RolePrefill]] = pd.prefill
+		models[indices[deployment.RoleDecode]] = pd.decode
+		firstDecode = runTopology().Prefill
+	case colocated != nil:
+		models[0] = colocated
+	default:
+		return nil, nil
+	}
+	out := map[int]*kvStorePool{}
+	for i, m := range models {
+		k := m.Kernel()
+		pk := m.Packaging()
+		origin := poolOrigin(m)
+		p := &kvStorePool{originNode: origin.Node, gpusPerNode: pk.GPUsPerNode,
+			// The host link's rate as the Environment prices a same-node copy over it (hostRate).
+			hostRate: tierRate(k, cpuTierDevice, kernel.DirectionFromTier), racks: map[int]int{}}
+		if clusterNodes > 1 {
+			// The NIC's rate, as the kernel states it on every handoff between two nodes that share
+			// no NVLink domain (PDTransferDemand's nic/egress and nic/ingress links).
+			pool := m.PlacementOf(0).Pool
+			d := k.PDTransferDemand(1, kernel.Placement{Node: 0, Rack: 0, Pool: pool}, kernel.Placement{Node: 1, Rack: 1, Pool: pool})
+			for _, l := range d.Links {
+				if strings.HasPrefix(string(l.Link), "nic/egress/") {
+					p.nicRate = l.BytesPerSecond
+				}
+			}
+		}
+		for r := 0; r < m.RankCapacity(); r++ {
+			if at := m.PlacementOf(r); p.racks[at.Node] == 0 {
+				p.racks[at.Node] = at.Rack + 1 // +1: 0 means not found
+			}
+		}
+		groupGPUs, decodePool := m.GroupGPUs(), pd != nil && m == pd.decode
+		p.place = func(index int) (plan.Endpoint, []int) {
+			g := index
+			if pd != nil {
+				g = build.RankInPool(fmt.Sprintf("instance_%d", index), firstDecode)
+				if decodePool != (index >= firstDecode) {
+					panic(fmt.Sprintf("kv store placement: instance_%d is not in pool %d", index, i))
+				}
+			}
+			at := m.GroupPlacementOf(g)
+			return plan.Endpoint{Node: at.Node, Rack: at.Rack}, groupOrdinals(g, groupGPUs, pk.GPUsPerNode)
+		}
+		if f, ok := m.HostFigure(); ok {
+			p.host = &poolHostFigure{NodeGiB: f.NodeGiB, Source: string(f.Source), TierGiB: f.TierGiB, TablesGiB: f.TablesGiB}
+		}
+		out[i] = p
+	}
+	return out, nil
+}

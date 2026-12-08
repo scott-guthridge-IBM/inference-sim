@@ -228,6 +228,37 @@ func (cs *ClusterSimulator) p2pPrefillParams(parent *ParentRequest) (string, boo
 	return string(b), true
 }
 
+// composeKVTransferParams is the kv_transfer_params object holding the keys of both base and added
+// (JSON objects, either possibly empty), as the routing sidecar adds its remote_kv_source to the
+// prefill request's P/D params (llm-d-router addP2PPullToPrefill): a key of added replaces the same
+// key of base. Keys are written in sorted order, so the result depends only on the keys and values.
+func composeKVTransferParams(base, added string) string {
+	if added == "" {
+		return base
+	}
+	if base == "" {
+		return added
+	}
+	var b, a map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(base), &b); err != nil {
+		panic(fmt.Sprintf("ClusterSimulator: kv_transfer_params %s is not a JSON object: %v", base, err))
+	}
+	if err := json.Unmarshal([]byte(added), &a); err != nil {
+		panic(fmt.Sprintf("ClusterSimulator: kv_transfer_params %s is not a JSON object: %v", added, err))
+	}
+	if b == nil {
+		b = map[string]json.RawMessage{}
+	}
+	for k, v := range a {
+		b[k] = v
+	}
+	out, err := json.Marshal(b)
+	if err != nil {
+		panic(fmt.Sprintf("ClusterSimulator: kv_transfer_params: %v", err))
+	}
+	return string(out)
+}
+
 // p2pDecodeParams are the decode sub-request's kv_transfer_params for a p2p handoff: pull the KV from
 // the prefill instance at its address (remote_prefiller{kv_request_id, remote_host, remote_port}).
 func (cs *ClusterSimulator) p2pDecodeParams(parent *ParentRequest) (string, bool) {

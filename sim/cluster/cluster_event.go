@@ -35,6 +35,8 @@ type ClusterEvent interface {
 //	 6  KV transfer completion, link wake and prefill lease expiry (KVTransferCompletedEvent,
 //	    PDLinkWakeEvent, PrefillKVLeaseExpiredEvent): a transfer that starts and ends at t
 //	    completes after it starts.
+//	 7  KV store wake (KVStoreWakeEvent): an external KV store's own work due at t runs after
+//	    the instant's transfer completions and link wakes, whose landings it may be told of.
 //	 8  scaling tick (ScalingTickEvent): the autoscaler observes every request-path change of t.
 //	 9  scale actuation (ScaleActuationEvent): a decision is applied after the tick that made it.
 //	10+ router background work (metrics collection, KV events, timers, housekeeping): after
@@ -66,6 +68,8 @@ const (
 	senderKVConnector
 	// senderAutoscaler is the autoscaler: its ticks and actuations.
 	senderAutoscaler
+	// senderKVStore is the host of the run's external KV stores (KVStoreHost): their wakes.
+	senderKVStore
 	// senderFirstInstance is the sender of the instance at index 0; instance i sends as
 	// senderFirstInstance + i, in the order the cluster loop breaks instance ties.
 	senderFirstInstance senderID = 1 << 20

@@ -163,6 +163,18 @@ func (a *LinkArbiter) Start(now int64, f Flow) FlowID {
 	return id
 }
 
+// checkRates refuses a flow that states a link in use at a different rate than it is in use at,
+// which Start would panic on: the error names the link and both rates.
+func (a *LinkArbiter) checkRates(f Flow) error {
+	for _, l := range f.Links {
+		if c, ok := a.caps[l.ID]; ok && c != l.BytesPerSecond {
+			return fmt.Errorf("link %q stated at %v B/s, already in use at %v B/s: a link's rate is fixed for the run",
+				l.ID, l.BytesPerSecond, c)
+		}
+	}
+	return nil
+}
+
 func checkFlow(f Flow) error {
 	if f.Bytes < 0 || f.FloorNs < 0 {
 		return fmt.Errorf("negative bytes %d or floor %d", f.Bytes, f.FloorNs)

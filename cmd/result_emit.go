@@ -144,6 +144,7 @@ func emitRunResult(p postRun) {
 		Kernel:          kernelSection(kernelProvenance(kernelOpened, kernelPDOpened), memorySection(pooled(kernelOpened, kernelPDOpened), cs)),
 		InjectedByClass: cs.InjectedByClass(),
 		Rows:            rowsOf(p, cs, aggregated),
+		KVStores:        kvStoreReports(cs.KVStores().Metrics(cs.Clock())),
 		ClockUs:         cs.Clock(),
 		HorizonUs:       cs.Horizon(),
 	}
@@ -265,7 +266,7 @@ func (p postRun) inputs(docs resultDocs, policy map[string]any, files []result.F
 		Saturation:     saturation,
 		Artifacts:      artifacts,
 		Engine:         result.Engine{Kind: scenarioEngine.Kind, Version: scenarioEngine.Version, Commit: scenarioEngine.Commit},
-		Revisions:      resultRevisions(),
+		Revisions:      resultRevisions(cs.KVStores().Manifests()...),
 		Data:           resultData(data),
 	}
 }

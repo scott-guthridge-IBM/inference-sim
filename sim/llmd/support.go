@@ -64,6 +64,11 @@ var supported = map[string]bool{
 	// The engines publish vLLM's KV-cache events, ingested synchronously by the hosted producer
 	// (sim/llmd/kvevents.go); checkPrecisePrefix refuses the configurations it cannot host.
 	"precise-prefix-cache-producer": true,
+	// It names a peer whose CPU tier, as the precise producer indexes it, out-caches the computing
+	// pod; the gateway then plays the routing sidecar's P2P pull, on the decode request of a
+	// decode-only request (pullFromKVSource) or the prefill request of a disaggregated one
+	// (prefillPullParams), and the engine's offload connector or external store serves it.
+	"p2p-source-producer": true,
 	// Session affinity: a multi-turn client sends its session id as the plugins read it, and echoes the
 	// token the router writes on its responses (session.go).
 	"session-affinity-scorer": true,
@@ -108,7 +113,6 @@ var supported = map[string]bool{
 var signalReasons = map[string]string{
 	"mm-embeddings-cache-producer":              "the simulated workload carries no multimodal inputs",
 	"mm-embeddings-cache-scorer":                "the simulated workload carries no multimodal inputs",
-	"p2p-source-producer":                       "peer KV pulls are not modeled by the simulated engines",
 	"selective-kv-policy":                       "peer KV pulls are not modeled by the simulated engines",
 	"dcgm-data-source":                          "the simulated engines publish no DCGM GPU telemetry",
 	"dcgm-extractor":                            "the simulated engines publish no DCGM GPU telemetry",

@@ -36,6 +36,11 @@ type DeploymentConfig struct {
 	// be priced for the chip, which the build site refuses before the run starts.
 	WeightLoadTime func(gpu, tier string, tpDegree int) (time.Duration, error) `json:"-" yaml:"-"`
 
+	// KVStores hosts the run's external KV stores (the deployment's kv_stores), nil for none. The
+	// build site builds the stores and attaches each engine to its store as it builds the engine
+	// (NewEngine); the cluster carries out what the stores ask for and wakes them.
+	KVStores *KVStoreHost `json:"-" yaml:"-"`
+
 	// DPLockstepRanks is the data-parallel width of an MoE replica (#1909): each run of this
 	// many consecutive instances is one replica whose ranks step in lockstep and share one
 	// router endpoint, behind vLLM's internal DP load balancer. 0 or 1 = every instance is an

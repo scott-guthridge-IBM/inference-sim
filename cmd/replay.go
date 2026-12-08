@@ -574,6 +574,8 @@ func replayCommand(cmd *cobra.Command, command string, evaluate func(*replaySess
 		WeightLoadTime: weightLoader(kernelOpened, nil),
 		NewEngine:      engineDriverFactory(scenarioEngine, replayHorizon, seed, lr.KernelModel, ec.Speculative.Acceptance),
 	}
+	// The deployment's external KV stores, built with the engines (engineDriverFactory).
+	config.KVStores = kvStoreHost
 
 	// Run simulation — wire SessionManager for closed-loop, nil for fixed mode
 	// Collect follow-ups for saturation analysis in closed-loop mode (BC-12, issue #1298).

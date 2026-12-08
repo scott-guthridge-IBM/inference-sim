@@ -1141,6 +1141,8 @@ func inferenceCommand(cmd *cobra.Command, command string, evaluate func(*inferen
 			poolChips, scenarioEngine, simulationHorizon, seed, ec.Speculative.Acceptance),
 	}
 	stateInstanceGPUs(&config)
+	// The deployment's external KV stores, built with the engines (engineDriverFactory).
+	config.KVStores = kvStoreHost
 	// Session callback installation (Constraint 3 fix):
 	// Follow-up collection must be UNCONDITIONAL for saturation analysis correctness.
 	// The TraceV2 export (lines 1582-1601) remains gated on --trace-output, but the

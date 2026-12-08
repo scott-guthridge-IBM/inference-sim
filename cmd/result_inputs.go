@@ -38,10 +38,34 @@ import (
 // Module path whose version a Result records beyond this module's own.
 const modulePathRouter = "github.com/llm-d/llm-d-router"
 
-// resultRevisions are the versions of the BLIS modules the run was built from.
-func resultRevisions() result.Revisions {
+// resultRevisions are the versions of the BLIS modules the run was built from, and the names of
+// the external KV store plugins it used (KVStoreHost.Plugins), none when it used none.
+func resultRevisions(kvStorePlugins ...cluster.PluginManifest) result.Revisions {
 	info, _ := debug.ReadBuildInfo()
-	return revisionsFrom(info)
+	r := revisionsFrom(info)
+	for _, p := range kvStorePlugins {
+		r.KVStorePlugins = append(r.KVStorePlugins, kvStorePluginRecord(p))
+	}
+	return r
+}
+
+// kvStorePluginRecord is a plugin's manifest as the Result records it, copied field for field.
+func kvStorePluginRecord(p cluster.PluginManifest) result.KVStorePlugin {
+	m := p.Manifest
+	rec := result.KVStorePlugin{Name: p.Name, Module: m.Module, Version: m.Version, Commit: m.Commit,
+		Store: result.KVStoreRelease{Name: m.Store.Name, Release: m.Store.Release, Commit: m.Store.Commit}}
+	for _, s := range m.Surface {
+		rec.Surface = append(rec.Surface, result.KVStoreSurfaceItem{Kind: string(s.Kind), Name: s.Name,
+			Status: string(s.Status), Evidence: s.Evidence})
+	}
+	for _, f := range m.Fields {
+		rec.Fields = append(rec.Fields, result.KVStoreConfigField{Name: f.Name, Class: string(f.Class), Evidence: f.Evidence})
+	}
+	for _, q := range m.Params {
+		rec.Params = append(rec.Params, result.KVStorePluginParam{Name: q.Name, Value: q.Value, Unit: q.Unit,
+			Provenance: string(q.Provenance), Source: q.Source})
+	}
+	return rec
 }
 
 // revisionsFrom is resultRevisions over given build information, for tests. The substrate and

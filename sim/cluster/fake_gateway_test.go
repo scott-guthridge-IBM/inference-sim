@@ -42,6 +42,9 @@ type fakeGateway struct {
 	evictAfterUs int64
 	evictOK      map[string]bool
 	done         map[string]DoneOutcome
+	// prefillParams, when set, is given as Placement.PrefillKVTransferParams on every
+	// disaggregated dispatch, as the routing sidecar adds a pull to the prefill request.
+	prefillParams string
 }
 
 func (g *fakeGateway) HeldUntil(int64) int64 { return g.heldUntil }
@@ -117,6 +120,7 @@ func (g *fakeGateway) decide(req *sim.Request) {
 			return
 		}
 		p.Prefill = prefill
+		p.PrefillKVTransferParams = g.prefillParams
 	}
 	g.host.Dispatch(req, p)
 	g.scheduleEviction(req)
